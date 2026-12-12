@@ -142,6 +142,49 @@ check( 'the plugin never calls the register notices API', strpos( $source, "'/no
 same( 'the idempotency key is stable', 'woo-shop.example.com-2003', Streamline_Order_Payload::idempotency_key( 'Shop.Example.com', '2003' ) );
 
 // Release manifests.
+// Choices as order-line add-ons.
+same( 'choices become add-ons by group name', array( array( 'group' => 'Dressing', 'choices' => array( 'Italian', 'Ranch' ) ) ), Streamline_Order_Payload::modifiers( array( array( 'group' => ' Dressing ', 'choices' => array( 'Italian', ' Ranch', 'Italian', '' ) ) ) ) );
+same( 'a typed answer travels as text', array( array( 'group' => 'Name on cake', 'text' => 'Happy birthday' ) ), Streamline_Order_Payload::modifiers( array( array( 'group' => 'Name on cake', 'text' => ' Happy birthday ' ) ) ) );
+same( 'empty groups and answers are left out', array(), Streamline_Order_Payload::modifiers( array( array( 'group' => '', 'choices' => array( 'x' ) ), array( 'group' => 'Cheese', 'choices' => array() ), array( 'group' => 'Note', 'text' => ' ' ) ) ) );
+check( 'no more than the group limit is sent', count( Streamline_Order_Payload::modifiers( array_fill( 0, 40, array( 'group' => 'G', 'choices' => array( 'a' ) ) ) ) ) === Streamline_Order_Payload::MAX_MODIFIER_GROUPS );
+$with_choices = array(
+	array( 'quantity' => 1, 'sku' => 'WEB-1321', 'product_id' => 1321, 'variation_id' => 0, 'choices' => array( array( 'group' => 'Dressing', 'choices' => array( 'Italian' ) ) ) ),
+	array( 'quantity' => 1, 'sku' => 'WEB-1324', 'product_id' => 1324, 'variation_id' => 0, 'choices' => array( array( 'group' => 'Soups', 'choices' => array( 'Tomato' ) ) ) ),
+);
+$items = Streamline_Order_Payload::items_for_lines( $with_choices, array( 1321 => 52466 ) );
+same( 'a matched line carries its add-ons', array( array( 'group' => 'Dressing', 'choices' => array( 'Italian' ) ) ), $items[0]['modifiers'] ?? null );
+check( 'a Website copy carries none', ! isset( $items[1]['modifiers'] ) );
+check( 'a matched line with no choices carries none', ! isset( Streamline_Order_Payload::items_for_lines( array( array( 'quantity' => 1, 'sku' => 'WEB-1', 'product_id' => 1 ) ), array( 1 => 5 ) )[0]['modifiers'] ) );
+$swapped = Streamline_Order_Payload::exact_items( array( array( 'quantity' => 2, 'sku' => 'WEB-1321', 'list_cents' => 3000 ) ), array( $items[0] + array( 'quantity' => 2 ) ), array( 3002 ) );
+check( 'a line swapped to its Website copy drops its add-ons', ! isset( $swapped[0]['modifiers'] ) && $swapped[0]['sku'] === 'WEB-1321' );
+
+$fields = array(
+	'6ae8ca04a2bec' => array( 'label' => 'Dressing', 'kind' => 'multi', 'choices' => array( array( 'slug' => '3d50m', 'label' => 'Vinaigrette' ), array( 'slug' => 'brqza', 'label' => 'Italian' ), array( 'slug' => 'x1', 'label' => 'Salt, pepper' ) ) ),
+	'note1'         => array( 'label' => 'Note', 'kind' => 'text', 'choices' => array() ),
+);
+$wapf = array(
+	'6ae8ca04a2bec' => array( 'id' => '6ae8ca04a2bec', 'label' => 'Dressing', 'value' => 'Italian, Salt, pepper', 'raw' => array( 'brqza', 'x1' ) ),
+	'note1'         => array( 'id' => 'note1', 'label' => 'Note', 'value' => 'No onions', 'raw' => 'No onions' ),
+	'gone'          => array( 'id' => 'gone', 'label' => 'Cheese', 'value' => 'Feta, Swiss (+$0.50)', 'raw' => array( 'a', 'b' ) ),
+	'oldtext'       => array( 'id' => 'oldtext', 'label' => 'Name &amp; date', 'value' => 'Sam', 'raw' => 'Sam' ),
+);
+same( 'Advanced Product Fields choices come back as labels, commas and all', array(
+	array( 'group' => 'Dressing', 'choices' => array( 'Italian', 'Salt, pepper' ) ),
+	array( 'group' => 'Note', 'text' => 'No onions' ),
+	array( 'group' => 'Cheese', 'choices' => array( 'Feta', 'Swiss' ) ),
+	array( 'group' => 'Name & date', 'text' => 'Sam' ),
+), Streamline_Order_Payload::choices_from_wapf( $wapf, $fields ) );
+same( 'unknown slugs are skipped', array(), Streamline_Order_Payload::choices_from_wapf( array( 'f' => array( 'id' => '6ae8ca04a2bec', 'label' => 'Dressing', 'value' => '?', 'raw' => array( 'zzz' ) ) ), $fields ) );
+same( 'price hints are taken off split choices', array( 'Feta', 'Goat cheese', 'Swiss' ), Streamline_Order_Payload::split_choices( 'Feta, Goat cheese (+$1.00), Swiss' ) );
+same( 'an Advanced Product Fields checkbox field asks for any number', 'multi', Streamline_Menu::kind( 'checkboxes' ) );
+same( 'a select field asks for one', 'select', Streamline_Menu::kind( 'select' ) );
+same( 'a text field asks for a typed answer', 'text', Streamline_Menu::kind( 'textarea' ) );
+same( 'a variation named after its product shows only its difference', 'Add Protein', Streamline_Menu::without_prefix( 'Cheese Quesadilla Add Protein', 'Cheese Quesadilla' ) );
+same( 'a variation named exactly like its product keeps its name', 'Cheese Quesadilla', Streamline_Menu::without_prefix( 'Cheese Quesadilla', 'Cheese Quesadilla' ) );
+same( 'a dash after the product name is dropped too', 'Large', Streamline_Menu::without_prefix( "Charcuterie board \u{2013} Large", 'Charcuterie board' ) );
+same( 'any other variation name is unchanged', 'Medium', Streamline_Menu::without_prefix( 'Medium', 'Charcuterie boards' ) );
+same( 'a heading collects nothing', null, Streamline_Menu::kind( 'p' ) );
+
 $good = array(
 	'version'      => '0.4.0',
 	'package'      => 'https://github.com/Platinum-Relations/streamline-woocommerce-plugin/releases/download/v0.4.0/streamline-woocommerce.zip',
