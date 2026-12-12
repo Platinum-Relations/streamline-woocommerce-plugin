@@ -116,11 +116,9 @@ check( 'no brand and a bad last 4 are left out', ! isset( $no_card['payments'][0
 same( 'without an auth code the transaction id is the authorization', '80012345', $no_card['payments'][0]['authorization'] );
 same( 'a nameless customer is "Website customer"', 'Website customer', Streamline_Order_Payload::order_body( order( array( 'customer_name' => '' ) ), $items, 3800 )['customer_name'] );
 
-// Register notices.
-$placed = Streamline_Order_Payload::placed_notice( order(), 'ONORD-1', 3800 );
-same( 'the placed notice title', 'Web order #2003 - $38.00 paid', $placed['title'] );
-check( 'the placed notice names the ticket', strpos( $placed['text'], 'ticket ONORD-1' ) !== false );
-same( 'a failed order is a critical notice', 'critical', Streamline_Order_Payload::failed_notice( order(), 'boom' )['level'] );
+// Web orders never put an alert on the registers.
+$source = file_get_contents( __DIR__ . '/../streamline-woocommerce/streamline-woocommerce.php' );
+check( 'the plugin never calls the register notices API', strpos( $source, "'/notices'" ) === false );
 
 // One key per website order.
 same( 'the idempotency key is stable', 'woo-shop.example.com-2003', Streamline_Order_Payload::idempotency_key( 'Shop.Example.com', '2003' ) );

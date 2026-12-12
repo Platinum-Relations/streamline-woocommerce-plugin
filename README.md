@@ -1,8 +1,8 @@
 # Streamline POS for WooCommerce
 
 A WordPress plugin that sends each paid WooCommerce order to the store's Streamline POS
-registers as a paid pickup order. Every option the customer picked goes with it, and a
-notice appears on the registers.
+registers as a paid pickup order. Every option the customer picked goes with it, and the
+order appears in the registers' **Online Orders** list.
 
 **Download:** [streamline-woocommerce.zip](https://github.com/Platinum-Relations/streamline-woocommerce-plugin/releases/latest/download/streamline-woocommerce.zip) (latest release)
 
@@ -10,8 +10,7 @@ notice appears on the registers.
 
 1. In Streamline, open **Online Center** and turn **Online ordering** on.
 2. Go to **Website & API → Server API**, click **Make a secret key**, tick **Read orders**,
-   **Place orders**, **Record payments** and **Send notices**, and copy the key. It is
-   shown once.
+   **Place orders** and **Record payments**, and copy the key. It is shown once.
 3. In WordPress, go to **Plugins → Add New → Upload Plugin** and choose
    `streamline-woocommerce.zip`. Activate it. WooCommerce must be active.
 4. Go to **WooCommerce → Streamline**, paste the key, and click **Save**.
@@ -39,8 +38,8 @@ define( 'STREAMLINE_SECRET_KEY', 'sk_...' );
   opens. It is retried every 30 minutes for up to 20 hours.
 - Network trouble or a busy server is retried, with longer waits each time. The same
   order is never taken twice.
-- An order that cannot go in gets a note on the website order, and a red notice on the
-  registers telling staff to ring it in.
+- An order that cannot go in gets a note on the website order saying to ring it in at the
+  register. The plugin never puts a pop-up or alert on the registers.
 - Staff can send any paid order by hand: **Order actions → Send to the Streamline register**.
 
 ## Matching website items to register items
