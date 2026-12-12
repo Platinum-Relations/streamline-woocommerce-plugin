@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.5.1
+
+- **Dashboard → Updates → Check again** finds a new release right away. Before, the
+  plugin kept its last answer for up to six hours, so a release could take that long to
+  show.
+
 ## 0.5.0
 
 - **A new WooCommerce → Streamline screen.** Overview shows the connection, setup and each
