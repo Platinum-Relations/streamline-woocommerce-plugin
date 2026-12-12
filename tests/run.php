@@ -71,6 +71,24 @@ same( 'a mapped variation becomes the register item', array( 'variant_id' => 501
 same( 'no mapping sends every line by SKU', 'WEB-1675', Streamline_Order_Payload::items_for_lines( order()['lines'] )[0]['sku'] );
 same( 'a zero quantity is sent as one', 1, Streamline_Order_Payload::items_for_lines( array( array( 'quantity' => 0, 'sku' => 'WEB-1' ) ) )[0]['quantity'] );
 
+// Exact totals: a mapped line that does not price to the cent goes in as its Website copy.
+$lines = array(
+	array( 'quantity' => 2, 'sku' => 'WEB-1675', 'list_cents' => 1000 ),
+	array( 'quantity' => 1, 'sku' => 'WEB-1321', 'list_cents' => 1500 ),
+	array( 'quantity' => 3, 'sku' => 'WEB-1350', 'list_cents' => 1200 ),
+);
+$mapped = array(
+	array( 'variant_id' => 52470, 'quantity' => 2 ),
+	array( 'variant_id' => 52466, 'quantity' => 1 ),
+	array( 'sku' => 'WEB-1350', 'quantity' => 3 ),
+);
+$exact = Streamline_Order_Payload::exact_items( $lines, $mapped, array( 0 => 1001, 1 => 1500 ) );
+same( 'a line a cent off goes in as its Website copy', array( 'sku' => 'WEB-1675', 'quantity' => 2 ), $exact[0] );
+same( 'a line that prices exactly keeps the register item', array( 'variant_id' => 52466, 'quantity' => 1 ), $exact[1] );
+same( 'an unmapped line is left alone', array( 'sku' => 'WEB-1350', 'quantity' => 3 ), $exact[2] );
+same( 'a failed quote falls back to the Website copy', array( 'sku' => 'WEB-1321', 'quantity' => 1 ), Streamline_Order_Payload::exact_items( $lines, $mapped, array( 0 => 1000, 1 => null ) )[1] );
+same( 'without a website line price the mapping stands', $mapped, Streamline_Order_Payload::exact_items( array( array( 'quantity' => 2, 'sku' => 'WEB-1675' ), array( 'quantity' => 1, 'sku' => 'WEB-1321' ), array( 'quantity' => 3, 'sku' => 'WEB-1350' ) ), $mapped, array() ) );
+
 // The mapping text.
 $parsed = Streamline_Order_Payload::parse_map( "1675 = 52470   # Dessert Bar\n\n# a comment\n1433=50192\r\nnonsense line\n12 = x" );
 same( 'mapping lines are read', array( 1675 => 52470, 1433 => 50192 ), $parsed['map'] );
