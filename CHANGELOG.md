@@ -1,5 +1,23 @@
 # Changelog
 
+## 0.5.2
+
+- **The customer's note comes first.** The register order's notes now start with the
+  website order number and the customer's own note, so a long order can't push it out.
+  Before, it came last, and on a big order it was the first thing cut.
+- **Choices that don't fit in the notes are counted.** Streamline keeps 1,000 characters
+  of notes, and one salad with every topping is longer than that. Every item is still
+  listed. Under an item whose choices don't all fit, a line says how many more there are,
+  and the last line names the website order that has them all. Items with a few choices
+  are shown in full first.
+- **Website copies keep their add-ons.** An item that goes in as its Website copy (one
+  with no match, or a matched item bought two or more at a time, to keep the price to the
+  cent) now carries the customer's choices as add-ons too.
+- Typed answers up to 1,000 characters and choice names up to 255 are sent whole, which
+  is what Streamline keeps (they were cut at 200 and 100).
+- Correction: the 0.5.0 notes below said every choice also travels in the order's notes.
+  That was true only for orders whose notes fit in 1,000 characters.
+
 ## 0.5.1
 
 - **Dashboard → Updates → Check again** finds a new release right away. Before, the

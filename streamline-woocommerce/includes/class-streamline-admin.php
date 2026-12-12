@@ -219,11 +219,15 @@ final class Streamline_Admin {
 	/** One catalog product, trimmed to what the screen draws. */
 	private static function catalog_product( array $product ): array {
 		$variants = array();
+		$skus     = array();
 		$all      = array_merge( array( $product['default_variant'] ?? null ), (array) ( $product['other_variants'] ?? array() ) );
 		$single   = count( array_filter( $all ) ) === 1;
 		foreach ( $all as $variant ) {
 			if ( ! is_array( $variant ) ) {
 				continue;
+			}
+			if ( (string) ( $variant['sku'] ?? '' ) !== '' ) {
+				$skus[] = (string) $variant['sku'];
 			}
 			$labels = array();
 			foreach ( (array) ( $variant['attributes'] ?? array() ) as $attribute ) {
@@ -256,6 +260,7 @@ final class Streamline_Admin {
 			'category' => (string) ( $product['category']['name'] ?? '' ),
 			'image'    => (string) ( $product['image'] ?? '' ),
 			'variants' => $variants,
+			'skus'     => $skus,
 			'groups'   => $groups,
 		);
 	}
@@ -345,7 +350,12 @@ final class Streamline_Admin {
 		return array( 'variant_id' => (int) $request->get_param( 'variant_id' ) ) + $found;
 	}
 
-	/** Adds the website product's choice groups to its register item, named as they are on the website. */
+	/**
+	 * Adds the website product's choice groups to its register item, named as they are on
+	 * the website, and to the product's Website copy, which an order uses instead of the
+	 * register item when that item would price a few at a time a cent off. Without the
+	 * groups the copy would receive the choices but have nowhere to keep them.
+	 */
 	public static function option_groups( WP_REST_Request $request ) {
 		$product    = wc_get_product( (int) $request->get_param( 'website_id' ) );
 		$product_id = (int) $request->get_param( 'product_id' );
@@ -372,8 +382,40 @@ final class Streamline_Admin {
 		if ( $result['status'] !== 200 && $result['status'] !== 201 ) {
 			return new WP_Error( 'streamline', trim( 'Streamline answered ' . $result['status'] . ' ' . (string) ( $result['body']['message'] ?? $result['body']['error'] ?? '' ) ), array( 'status' => 502 ) );
 		}
+		// The register item has its groups; a copy that cannot take them is not a failure.
+		$copies = 0;
+		foreach ( self::website_copies( $product ) as $copy_id ) {
+			if ( $copy_id === $product_id ) {
+				continue;
+			}
+			$copy = Streamline_Order_Push::call( 'POST', '/catalog/products/' . $copy_id . '/option-groups', array( 'groups' => $groups ) );
+			if ( $copy['status'] === 200 || $copy['status'] === 201 ) {
+				$copies++;
+			}
+		}
 		delete_transient( self::REGISTER_KEY );
-		return array( 'ok' => true );
+		return array( 'ok' => true, 'website_copies' => $copies );
+	}
+
+	/**
+	 * The Streamline ids of a website product's Website copies: the items whose SKU is
+	 * WEB-<id> for the product or any of its variations, the same SKUs an order names.
+	 *
+	 * @return array<int, int>
+	 */
+	private static function website_copies( WC_Product $product ): array {
+		$skus = array( Streamline_Order_Payload::sku_for( (int) $product->get_id(), 0 ) );
+		foreach ( $product->get_children() as $child ) {
+			$skus[] = Streamline_Order_Payload::sku_for( (int) $product->get_id(), (int) $child );
+		}
+		$catalog = self::from_catalog();
+		$ids     = array();
+		foreach ( (array) ( $catalog['products'] ?? array() ) as $entry ) {
+			if ( array_intersect( $skus, (array) ( $entry['skus'] ?? array() ) ) ) {
+				$ids[] = (int) $entry['id'];
+			}
+		}
+		return array_values( array_unique( $ids ) );
 	}
 
 	public static function save_settings( WP_REST_Request $request ) {

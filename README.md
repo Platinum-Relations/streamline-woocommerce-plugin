@@ -1,7 +1,7 @@
 # Streamline POS for WooCommerce
 
 Your website orders go straight into your Streamline POS registers: paid, itemised, and
-with every choice the customer made. Staff don't retype anything.
+with the customer's note and choices. Staff don't retype anything.
 
 <p align="center"><img src="docs/images/how-it-works.svg" alt="Customer orders on the website, this plugin sends the paid order to Streamline, Streamline records a paid pickup order, staff see it in Online Orders on the register" width="900"></p>
 
@@ -86,8 +86,8 @@ see [Updates](#updates).
    has loaded, so the customer never waits on it.
 3. **Streamline records a paid pickup order.** It uses your register items, prices and
    taxes, so the order is in your sales reports like any other.
-4. **Staff see it in Online Orders** on the register, with the website order number, every
-   choice the customer made and the customer's note.
+4. **Staff see it in Online Orders** on the register, with the website order number, the
+   customer's note, and each item with its choices.
 5. **The website order gets a note** with the register ticket number:
 
 <img src="docs/images/order-note.png" alt="Order note: Streamline: in the register as ticket ONORD-58188552 ($24.50)." width="400">
@@ -145,12 +145,27 @@ Fields** for WooCommerce, and from the order line's details for other add-on plu
 
 <img src="docs/images/match-choices.png" alt="The match drawer for Regular Salad: its choice groups (Dressing, Cheese, Salads, Cold meats, Beans, Veggies, Sprinkle add ons), each with its choices" width="760">
 
-- Choices go by name. Where the register item has an add-on group with the same name, the
-  choices land on the line. Every choice also travels in the order's notes.
+- Choices go by name, on every line, including an item that goes in as its Website copy.
+  Where the register item has an add-on group with the same name, the choices land on the
+  line. Keeping add-ons on website orders needs a Streamline update.
 - If the register item is missing a group or a choice, the drawer shows which ones. Click
   **Add to** *item* and the plugin creates them in Streamline, named exactly as on the
   website. Nothing is created until you click, and prices are never changed.
-- A choice the register doesn't have never stops an order. It goes in the notes.
+- A choice the register doesn't have never stops an order.
+
+### The order's notes
+
+The register order's notes start with the website order number and the customer's own
+note, then list every item with its choices. Streamline keeps 1,000 characters of notes,
+and one salad with every topping can be longer than that. When the choices don't all fit:
+
+- every item is still listed, and items with only a few choices are shown in full;
+- under an item whose choices don't all fit, a line says how many more there are
+  (`+43 more choices`);
+- the last line says how many in all, and which website order has them
+  (`... 127 more choices on website order #2061`).
+
+The customer's note always comes first, so a long order never pushes it out.
 
 ## Prices and tax
 
@@ -214,7 +229,8 @@ emails, if you are unsure.
 For each paid order, and nothing else:
 
 - the website order number, the items and quantities, each item's chosen options (as
-  add-ons on the line, and in the notes), and the customer's note;
+  add-ons on the line, and listed in the notes, where any that don't fit are counted), and
+  the customer's note;
 - the customer's name, email and phone, which go on the register order;
 - the payment: amount, gateway name, authorization code and transaction id, and the card
   brand and last 4 digits when the gateway reports them.

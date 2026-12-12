@@ -228,7 +228,7 @@
 		}).join('');
 
 		return '<div class="ov-hero"><div><h1>Website orders go straight to your registers.</h1>' +
-			'<p>Every paid order on ' + esc(B.site.host) + ' lands in the registers\' Online Orders list, already paid, with each choice the customer made. Nobody retypes anything.</p></div>' +
+			'<p>Every paid order on ' + esc(B.site.host) + ' lands in the registers\' Online Orders list, already paid, with the customer\'s note and choices. Nobody retypes anything.</p></div>' +
 			'<svg class="ov-flow" viewBox="0 0 420 150" role="img" aria-label="Website to Streamline registers"><rect x="1" y="38" width="128" height="74" rx="14" fill="#fff" stroke="#dfe3e9"/><text x="65" y="70" text-anchor="middle" font-size="13" font-weight="600" fill="#1c2430" font-family="system-ui">Website</text><text x="65" y="90" text-anchor="middle" font-size="12" fill="#5b6675" font-family="system-ui">Paid order</text><path d="M132 75 C 190 8, 230 8, 288 75" fill="none" stroke="#2a6fc0" stroke-width="2" stroke-linecap="round"/><rect x="291" y="38" width="128" height="74" rx="14" fill="#111a26"/><text x="355" y="70" text-anchor="middle" font-size="13" font-weight="600" fill="#fff" font-family="system-ui">Registers</text><text x="355" y="90" text-anchor="middle" font-size="12" fill="#9fb0c4" font-family="system-ui">Online Orders</text><text x="210" y="136" text-anchor="middle" font-size="12" fill="#5b6675" font-family="system-ui">Usually within seconds of payment</text></svg></div>' +
 			'<div class="ov-grid"><div><h2>Setup</h2><p class="ov-sub">Checked against Streamline when this page opened.</p><ul class="ov-list">' +
 			checks.map(function (c) {
@@ -410,7 +410,7 @@
 		html += '<p style="margin-top:12px"><button class="stl-link" data-action="unmatch">Sell it as a Website item instead</button></p></div>';
 
 		if (p.fields.length) {
-			html += '<div class="dr-sec"><h3>Choices</h3><p>What the customer picks on the website. On the register they show under the item, by name, and on the kitchen ticket.</p>';
+			html += '<div class="dr-sec"><h3>Choices</h3><p>What the customer picks on the website. Each order sends them with the item as add-ons, by name, and lists them in the order\'s notes.</p>';
 			if (!picked) {
 				html += '<p class="stl-note">Pick a register item first. Its add-on groups then receive these choices.</p>';
 			} else if (catalog) {
@@ -432,7 +432,7 @@
 						}).join('') + (g.dupes ? '<span class="c dupe" style="grid-column:1/-1">Listed twice on the website: the register keeps one.</span>' : '') + '</div></details>';
 				}).join('');
 			} else {
-				html += '<p class="stl-note">Sent by name. Where ' + esc(picked.product) + ' has add-on groups named like these, the choices land on the line; every choice also travels in the order\'s notes.</p>';
+				html += '<p class="stl-note">Sent by name. Where ' + esc(picked.product) + ' has add-on groups named like these, the choices land on the line. The order\'s notes list them too; on a big order, the ones that do not fit are counted there.</p>';
 				html += p.fields.map(function (g, i) {
 					var hint = g.kind === 'multi' ? 'pick any' : g.kind === 'text' ? 'typed answer' : 'pick one';
 					return '<details class="grp"' + (i === 0 ? ' open' : '') + '><summary><svg class="tw" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" aria-hidden="true"><path d="m9 6 6 6-6 6"/></svg><span><span class="gname">' + esc(g.label) + '</span><span class="ghint">' + hint + (g.choices.length ? ', ' + plural(g.choices.length, 'choice', 'choices') : '') + '</span></span></summary>' +
@@ -474,7 +474,7 @@
 			if (sample.length) { lines.push(('   ' + f.label + ': ' + sample.join(', ')).slice(0, 38)); }
 		});
 		lines.push('--------------------------------------', 'Paid     Website');
-		html += '<div class="dr-sec"><h3>On the register</h3><p>How a website order for this shows in Online Orders and on the kitchen ticket.</p><div class="ticket"><div><pre>' + esc(lines.join('\n')) + '</pre><span class="cap">Example, with the first choices of each group.</span></div></div></div>';
+		html += '<div class="dr-sec"><h3>On the register</h3><p>How a website order for this will read once the registers show add-ons under the item. Until then, staff read the choices in the order\'s notes.</p><div class="ticket"><div><pre>' + esc(lines.join('\n')) + '</pre><span class="cap">Example, with the first choices of each group.</span></div></div></div>';
 
 		d.innerHTML = '<div class="dr-head">' + (p.image ? '<img src="' + esc(p.image) + '" alt="">' : monogram('dr-mono', p.name)) + '<div><h2 id="dr-title">' + esc(r.label + (r.variant ? ', ' + r.variant : '')) + '</h2><p>Website product, ' + money(r.price_cents) + (p.fields.length ? ', ' + esc(choiceSummary(p)) : '') + '</p></div><button class="dr-close" data-action="close" aria-label="Close">×</button></div>' +
 			'<div class="dr-body" id="dr-body">' + html + '</div>' +
@@ -510,9 +510,9 @@
 
 	/* ---------- help ---------- */
 	var HELP = [
-		['How an order reaches the register', '<p>When a customer pays, the order goes to Streamline the moment the payment is approved. It appears in every register\'s <b>Online Orders</b> list as a paid pickup order, with the website order number and each choice the customer made.</p><p>Nothing pops up on the register. Staff open Online Orders, make the order, and mark it picked up.</p><p>If the store is closed, the order waits and goes in when online ordering opens.</p>'],
+		['How an order reaches the register', '<p>When a customer pays, the order goes to Streamline the moment the payment is approved. It appears in every register\'s <b>Online Orders</b> list as a paid pickup order, with the website order number, the customer\'s note and the items with their choices.</p><p>Nothing pops up on the register. Staff open Online Orders, make the order, and mark it picked up.</p><p>If the store is closed, the order waits and goes in when online ordering opens.</p>'],
 		['Matching website products', '<p>Open <b>Items</b>. Each row is one website product: its photo and price on the left, the register item it goes onto on the right.</p><ol><li>Click a product.</li><li>Search for the register item by name and pick it. Pick the variant, such as Medium or Large, if it has one.</li><li>Check that the price check says <b>Same</b>, then click <b>Save match</b>.</li></ol><p>A product you don\'t match still goes through, as a Website item at the website\'s price.</p>'],
-		['Choices and add-ons', '<p>Choices the customer picks on the website, such as dressing or toppings, go onto the register item\'s add-on groups. They show under the item on the register and on the kitchen ticket, and count in reports.</p><p>Click <b>Add to</b> the register item once, and the plugin creates the groups with the same names. Every choice also travels in the order\'s notes, so nothing is lost while a group is missing.</p>'],
+		['Choices and add-ons', '<p>Choices the customer picks on the website, such as dressing or toppings, are sent with each item as add-ons. Streamline keeps the ones whose names match the register item\'s add-on groups. Click <b>Add to</b> the register item once, and the plugin creates the groups with the same names. Keeping add-ons on website orders needs a Streamline update.</p><p>The order\'s notes list every item and its choices too, right after the customer\'s note. Streamline keeps 1,000 characters of notes, so on a big order the choices that do not fit are counted under their item ("+43 more choices"), and the last line names the website order that has them all.</p>'],
 		['An order says "Not sent"', '<p>The website order\'s notes say why, in plain words. The usual reasons are a key that was revoked in Streamline, or an item that is no longer sold online.</p><p>Fix the reason, then use <b>Send to the Streamline register</b> in the order\'s actions. An order is never sent twice.</p>'],
 		['Turning it off', '<p>In Settings, switch off <b>Send paid orders to the registers</b> to pause. To remove it completely, deactivate the plugin on the Plugins screen. Nothing else on the website changes.</p>']
 	];
@@ -589,10 +589,12 @@
 		}
 		if (action === 'add-groups' && d && d.picked) {
 			d.busy = true; d.error = ''; renderDrawer(true);
-			api('option-groups', { method: 'POST', body: { website_id: d.row.product.id, product_id: d.picked.product_id } }).then(function () {
+			var copies = 0;
+			api('option-groups', { method: 'POST', body: { website_id: d.row.product.id, product_id: d.picked.product_id } }).then(function (res) {
+				copies = (res && res.website_copies) || 0;
 				return loadRegister(true);
 			}).then(function () {
-				d.busy = false; renderDrawer(true); toast('Added to ' + d.picked.product + '.');
+				d.busy = false; renderDrawer(true); toast('Added to ' + d.picked.product + (copies ? ' and its Website copy' : '') + '.');
 			}).catch(function (err) {
 				d.busy = false; d.error = err.message; renderDrawer(true);
 			});

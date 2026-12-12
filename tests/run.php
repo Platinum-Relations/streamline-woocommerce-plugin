@@ -108,9 +108,10 @@ check( 'instructions carry every choice', strpos( $text, "1x Dessert Bar\n   Des
 check( 'instructions carry the customer note', strpos( $text, 'Note: Extra napkins' ) !== false );
 check( 'a total that differs is called out', strpos( Streamline_Order_Payload::instructions( order(), 3801 ), 'Website charged $38.00, Streamline total $38.01.' ) !== false );
 check( 'a matching total is not called out', strpos( Streamline_Order_Payload::instructions( order(), 3800 ), 'Website charged' ) === false );
+check( 'the customer note comes right after the order number', strpos( $text, "(Authorize.Net 80012345)\nNote: Extra napkins\n1x Dessert Bar" ) !== false, $text );
 $long = Streamline_Order_Payload::instructions( order( array( 'customer_note' => str_repeat( 'x', 2000 ) ) ) );
-check( 'long instructions are cut to the limit', mb_strlen( $long ) === Streamline_Order_Payload::INSTRUCTIONS_LIMIT );
-check( 'cut instructions point to the website order', substr( $long, -strlen( 'more on website order #2003' ) ) === 'more on website order #2003' );
+check( 'a very long customer note stops at its own limit and says where the rest is', strpos( $long, str_repeat( 'x', 400 ) ) !== false && strpos( $long, '... (the rest is on website order #2003)' ) !== false, $long );
+check( 'a very long customer note still leaves room for the items', strpos( $long, "1x Dessert Bar\n   Dessert: Brownies" ) !== false && mb_strlen( $long ) <= Streamline_Order_Payload::INSTRUCTIONS_LIMIT, $long );
 check( 'an order with no gateway still reads cleanly', strpos( Streamline_Order_Payload::instructions( order( array( 'gateway' => '' ) ) ), 'paid online (80012345)' ) !== false );
 
 // The payment's name.
@@ -153,10 +154,13 @@ $with_choices = array(
 );
 $items = Streamline_Order_Payload::items_for_lines( $with_choices, array( 1321 => 52466 ) );
 same( 'a matched line carries its add-ons', array( array( 'group' => 'Dressing', 'choices' => array( 'Italian' ) ) ), $items[0]['modifiers'] ?? null );
-check( 'a Website copy carries none', ! isset( $items[1]['modifiers'] ) );
+same( 'a Website copy carries its add-ons too', array( array( 'group' => 'Soups', 'choices' => array( 'Tomato' ) ) ), $items[1]['modifiers'] ?? null );
 check( 'a matched line with no choices carries none', ! isset( Streamline_Order_Payload::items_for_lines( array( array( 'quantity' => 1, 'sku' => 'WEB-1', 'product_id' => 1 ) ), array( 1 => 5 ) )[0]['modifiers'] ) );
-$swapped = Streamline_Order_Payload::exact_items( array( array( 'quantity' => 2, 'sku' => 'WEB-1321', 'list_cents' => 3000 ) ), array( $items[0] + array( 'quantity' => 2 ) ), array( 3002 ) );
-check( 'a line swapped to its Website copy drops its add-ons', ! isset( $swapped[0]['modifiers'] ) && $swapped[0]['sku'] === 'WEB-1321' );
+$swapped = Streamline_Order_Payload::exact_items( array( array( 'quantity' => 2, 'sku' => 'WEB-1321', 'list_cents' => 3000 ) ), array( array_merge( $items[0], array( 'quantity' => 2 ) ) ), array( 3002 ) );
+same( 'a line swapped to its Website copy keeps its add-ons', array( 'sku' => 'WEB-1321', 'quantity' => 2, 'modifiers' => array( array( 'group' => 'Dressing', 'choices' => array( 'Italian' ) ) ) ), $swapped[0] );
+same( 'a typed answer is kept up to what Streamline stores', 1000, mb_strlen( Streamline_Order_Payload::modifiers( array( array( 'group' => 'Note', 'text' => str_repeat( 'n', 1000 ) ) ) )[0]['text'] ) );
+same( 'a long choice name is kept up to what Streamline stores', 255, mb_strlen( Streamline_Order_Payload::modifiers( array( array( 'group' => 'G', 'choices' => array( str_repeat( 'c', 300 ) ) ) ) )[0]['choices'][0] ) );
+
 
 $fields = array(
 	'6ae8ca04a2bec' => array( 'label' => 'Dressing', 'kind' => 'multi', 'choices' => array( array( 'slug' => '3d50m', 'label' => 'Vinaigrette' ), array( 'slug' => 'brqza', 'label' => 'Italian' ), array( 'slug' => 'x1', 'label' => 'Salt, pepper' ) ) ),
@@ -186,6 +190,86 @@ same( 'a variation named exactly like its product keeps its name', 'Cheese Quesa
 same( 'a dash after the product name is dropped too', 'Large', Streamline_Menu::without_prefix( "Charcuterie board \u{2013} Large", 'Charcuterie board' ) );
 same( 'any other variation name is unchanged', 'Medium', Streamline_Menu::without_prefix( 'Medium', 'Charcuterie boards' ) );
 same( 'a heading collects nothing', null, Streamline_Menu::kind( 'p' ) );
+
+// The worst case: every box ticked on a salad with 84 choices, bought once on its own and
+// twice more, plus an item the register does not have, and an allergy note.
+function every_choice_salad(): array {
+	$groups  = array( 'Dressing' => 15, 'Cheese' => 7, 'Salads' => 7, 'Cold meats' => 6, 'Beans' => 4, 'Veggies' => 28, 'Sprinkle add ons' => 17 );
+	$choices = array();
+	$options = array();
+	foreach ( $groups as $group => $count ) {
+		$names = array();
+		for ( $i = 1; $i <= $count; $i++ ) {
+			$names[] = sprintf( '%s choice %02d', substr( $group, 0, 4 ), $i );
+		}
+		$choices[]         = array( 'group' => $group, 'choices' => $names );
+		$options[ $group ] = implode( ', ', $names ) . ' (+$0.50)';
+	}
+	return array( 'options' => $options, 'choices' => $choices );
+}
+$salad = every_choice_salad();
+$busy  = order(
+	array(
+		'number'        => '2061',
+		'customer_note' => 'Allergy: no nuts please',
+		'lines'         => array(
+			array( 'quantity' => 1, 'name' => 'Regular Salad', 'sku' => 'WEB-1321', 'product_id' => 1321, 'variation_id' => 0, 'list_cents' => 1500 ) + $salad,
+			array( 'quantity' => 2, 'name' => 'Regular Salad', 'sku' => 'WEB-1321', 'product_id' => 1321, 'variation_id' => 0, 'list_cents' => 3000 ) + $salad,
+			array( 'quantity' => 1, 'name' => 'Soup of the day', 'sku' => 'WEB-1500', 'product_id' => 1500, 'variation_id' => 0, 'list_cents' => 600, 'options' => array( 'Size' => 'Bowl', 'Bread' => 'Sourdough' ), 'choices' => array( array( 'group' => 'Bread', 'choices' => array( 'Sourdough' ) ) ) ),
+		),
+	)
+);
+$total_choices = 84 + 84 + 2;
+same( 'the worst-case salad has 84 choices in 7 groups', 84, array_sum( array_map( static function ( $row ) { return count( $row['values'] ); }, Streamline_Order_Payload::choice_rows( $busy['lines'][0] ) ) ) );
+$text = Streamline_Order_Payload::instructions( $busy, 4500 );
+check( 'every-choice instructions fit what Streamline keeps', mb_strlen( $text ) <= Streamline_Order_Payload::INSTRUCTIONS_LIMIT, (string) mb_strlen( $text ) );
+check( 'every-choice instructions keep the allergy note, second line', explode( "\n", $text )[1] === 'Note: Allergy: no nuts please', $text );
+check( 'every-choice instructions name every item', substr_count( $text, "\n1x Regular Salad" ) === 1 && substr_count( $text, "\n2x Regular Salad" ) === 1 && substr_count( $text, "\n1x Soup of the day" ) === 1, $text );
+check( 'price hints are left off the register notes', strpos( $text, '(+$0.50)' ) === false, $text );
+// Count what is shown and what is counted: together they must be every choice.
+$shown   = 0;
+$counted = 0;
+$under   = 0;
+foreach ( explode( "\n", $text ) as $row ) {
+	if ( preg_match( '/^   \+(\d+) more choices?$/', $row, $m ) ) {
+		$under += (int) $m[1];
+	} elseif ( preg_match( '/^   [^:]+: (.+)$/', $row, $m ) ) {
+		$shown += count( explode( ', ', $m[1] ) );
+	} elseif ( preg_match( '/^\.\.\. (\d+) more choices? on website order #2061$/', $row, $m ) ) {
+		$counted = (int) $m[1];
+	}
+}
+same( 'every choice is either shown or counted, none silently dropped', $total_choices, $shown + $counted );
+same( 'the counts under the items add up to the last line', $counted, $under );
+check( 'some choices are shown, not only counted', $shown > 30, (string) $shown );
+check( 'the twice-bought salad says how many of its choices are not shown', (bool) preg_match( '/\n2x Regular Salad(\n   [^\n+][^\n]*)*\n   \+\d+ more choices/', $text ), $text );
+check( 'the last line says where to read every choice', substr( $text, -strlen( 'on website order #2061' ) ) === 'on website order #2061', $text );
+check( 'a small item is shown whole, not cut short for the salads before it', strpos( $text, "1x Soup of the day\n   Size: Bowl\n   Bread: Sourdough" ) !== false, $text );
+
+$busy_items = Streamline_Order_Payload::items_for_lines( $busy['lines'], array( 1321 => 52466 ) );
+same( 'each salad carries all 84 choices as add-ons', array( 84, 84 ), array(
+	array_sum( array_map( static function ( $m ) { return count( $m['choices'] ); }, $busy_items[0]['modifiers'] ) ),
+	array_sum( array_map( static function ( $m ) { return count( $m['choices'] ); }, $busy_items[1]['modifiers'] ) ),
+) );
+same( 'the item the register lacks goes by SKU with its add-ons', array( 'sku' => 'WEB-1500', 'quantity' => 1, 'modifiers' => array( array( 'group' => 'Bread', 'choices' => array( 'Sourdough' ) ) ) ), $busy_items[2] );
+$busy_exact = Streamline_Order_Payload::exact_items( $busy['lines'], $busy_items, array( 0 => 1500, 1 => 3001 ) );
+same( 'the twice-bought salad goes in as its Website copy with all 84 add-ons', array( 'WEB-1321', 7, 84 ), array( $busy_exact[1]['sku'] ?? null, count( $busy_exact[1]['modifiers'] ?? array() ), array_sum( array_map( static function ( $m ) { return count( $m['choices'] ); }, $busy_exact[1]['modifiers'] ?? array() ) ) ) );
+
+// An order with more items than fit even as headings: the rest are counted.
+$many = array();
+for ( $i = 1; $i <= 60; $i++ ) {
+	$many[] = array( 'quantity' => 1, 'name' => 'Catering tray number ' . $i, 'sku' => 'WEB-' . $i, 'options' => array( 'Side' => 'Rice, Beans' ) );
+}
+$text = Streamline_Order_Payload::instructions( order( array( 'lines' => $many ) ) );
+preg_match( '/\n\.\.\. (\d+) more items and 120 more choices on website order #2003$/', $text, $m );
+check( 'a huge order fits and counts the items left out', mb_strlen( $text ) <= Streamline_Order_Payload::INSTRUCTIONS_LIMIT && isset( $m[1] ), $text );
+same( 'every item is either listed or counted', 60, substr_count( $text, "\n1x Catering tray number " ) + (int) ( $m[1] ?? 0 ) );
+check( 'a huge order keeps the customer note', strpos( $text, "\nNote: Extra napkins\n" ) !== false );
+
+// A group named with an entity on one side and plain text on the other is one group.
+same( 'a group is listed once however its name was encoded', array( array( 'label' => 'Name & date', 'values' => array( 'Sam' ) ) ), Streamline_Order_Payload::choice_rows( array( 'options' => array( 'Name & date' => 'Sam' ), 'choices' => array( array( 'group' => 'Name &amp; date', 'text' => 'Sam' ) ) ) ) );
+same( 'a structured group with no visible detail is still listed', array( array( 'label' => 'Size', 'values' => array( 'Bowl' ) ), array( 'label' => 'Bread', 'values' => array( 'Rye' ) ) ), Streamline_Order_Payload::choice_rows( array( 'options' => array( 'Size' => 'Bowl' ), 'choices' => array( array( 'group' => 'Bread', 'choices' => array( 'Rye' ) ) ) ) ) );
+same( 'a typed answer with commas is one answer', array( array( 'label' => 'Note', 'values' => array( 'Cut in half, no onions' ) ) ), Streamline_Order_Payload::choice_rows( array( 'options' => array( 'Note' => 'Cut in half, no onions' ), 'choices' => array( array( 'group' => 'Note', 'text' => 'Cut in half, no onions' ) ) ) ) );
 
 $good = array(
 	'version'      => '0.4.0',
