@@ -179,6 +179,8 @@ same( 'price hints are taken off split choices', array( 'Feta', 'Goat cheese', '
 same( 'an Advanced Product Fields checkbox field asks for any number', 'multi', Streamline_Menu::kind( 'checkboxes' ) );
 same( 'a select field asks for one', 'select', Streamline_Menu::kind( 'select' ) );
 same( 'a text field asks for a typed answer', 'text', Streamline_Menu::kind( 'textarea' ) );
+same( 'Check again on the Updates screen looks for a new release at once', true, Streamline_Woo_Updater::wants_fresh_check( array( 'force-check' => '1' ) ) );
+same( 'opening the Updates screen alone keeps the cached answer', false, Streamline_Woo_Updater::wants_fresh_check( array() ) );
 same( 'a variation named after its product shows only its difference', 'Add Protein', Streamline_Menu::without_prefix( 'Cheese Quesadilla Add Protein', 'Cheese Quesadilla' ) );
 same( 'a variation named exactly like its product keeps its name', 'Cheese Quesadilla', Streamline_Menu::without_prefix( 'Cheese Quesadilla', 'Cheese Quesadilla' ) );
 same( 'a dash after the product name is dropped too', 'Large', Streamline_Menu::without_prefix( "Charcuterie board \u{2013} Large", 'Charcuterie board' ) );

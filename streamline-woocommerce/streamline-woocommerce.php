@@ -3,7 +3,7 @@
  * Plugin Name: Streamline POS for WooCommerce
  * Plugin URI: https://github.com/Platinum-Relations/streamline-woocommerce-plugin
  * Description: Sends each paid WooCommerce order to the store's Streamline POS registers as a paid pickup order, with every option the customer picked. It appears in the registers' Online Orders list.
- * Version: 0.5.0
+ * Version: 0.5.1
  * Requires at least: 6.0
  * Requires PHP: 7.4
  * Requires Plugins: woocommerce
@@ -735,7 +735,24 @@ final class Streamline_Woo_Updater {
 		add_filter( 'update_plugins_github.com', array( self::class, 'check' ), 10, 3 );
 		add_filter( 'plugins_api', array( self::class, 'details' ), 10, 3 );
 		add_action( 'upgrader_process_complete', array( self::class, 'forget' ), 10, 0 );
+		// Before WordPress asks plugins for updates on this screen (its own hook runs at 10).
+		add_action( 'load-update-core.php', array( self::class, 'forget_on_force_check' ), 1, 0 );
 		add_filter( 'auto_update_plugin', array( self::class, 'auto_update' ), 20, 2 );
+	}
+
+	/**
+	 * Dashboard -> Updates -> Check again looks for a new release right away instead of
+	 * waiting out the cached answer, so a release published minutes ago shows at once.
+	 */
+	public static function forget_on_force_check(): void {
+		if ( self::wants_fresh_check( $_GET ) ) { // phpcs:ignore WordPress.Security.NonceVerification.Recommended -- read-only flag, WordPress's own link
+			self::forget();
+		}
+	}
+
+	/** @param array<string, mixed> $query */
+	public static function wants_fresh_check( array $query ): bool {
+		return ! empty( $query['force-check'] );
 	}
 
 	/**
