@@ -8,6 +8,8 @@
   store to open, so it can reach the registers hours after it was placed; the registers
   now show the website's time, not only the time it arrived. A Streamline without its
   update ignores the time and places the order as before.
+- The notes give that time in the store's own time zone, as Streamline publishes it, so
+  a WordPress left on UTC still reads "10:34 AM" for a morning order, not "5:34 PM".
 
 ## 0.5.2
 
