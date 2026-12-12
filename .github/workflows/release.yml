@@ -1,0 +1,52 @@
+name: Release
+
+# Push a tag vX.Y.Z (matching the Version in the plugin header) to publish a release
+# with the install zip. Installed copies see it on their Plugins screen within hours.
+on:
+  push:
+    tags: ['v*']
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: shivammathur/setup-php@eb7c497e18156a6bbabfef1d3a82760b9eda3962 # 2.40.0
+        with:
+          php-version: '8.3'
+          extensions: mbstring
+          coverage: none
+          tools: none
+      - name: Tests
+        run: php tests/run.php
+      - name: Build
+        id: build
+        run: echo "version=$(bin/build)" >> "$GITHUB_OUTPUT"
+      - name: The tag matches the plugin version
+        run: |
+          if [ "v${{ steps.build.outputs.version }}" != "$GITHUB_REF_NAME" ]; then
+            echo "Tag $GITHUB_REF_NAME does not match the plugin's Version ${{ steps.build.outputs.version }}." >&2
+            exit 1
+          fi
+      - name: Release notes
+        run: |
+          awk -v v="${{ steps.build.outputs.version }}" '
+            $0 ~ "^## " v "( |$)" { on = 1; next }
+            on && /^## / { exit }
+            on { print }
+          ' CHANGELOG.md > notes.md
+          if [ ! -s notes.md ]; then
+            echo "CHANGELOG.md has no section for ${{ steps.build.outputs.version }}." >&2
+            exit 1
+          fi
+      - name: Publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          v="${{ steps.build.outputs.version }}"
+          gh release create "$GITHUB_REF_NAME" \
+            dist/streamline-woocommerce.zip "dist/streamline-woocommerce-$v.zip" dist/update.json dist/SHA256SUMS \
+            --title "Streamline POS for WooCommerce $v" --notes-file notes.md --verify-tag
