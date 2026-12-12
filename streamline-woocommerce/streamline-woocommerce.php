@@ -3,7 +3,7 @@
  * Plugin Name: Streamline POS for WooCommerce
  * Plugin URI: https://github.com/Platinum-Relations/streamline-woocommerce-plugin
  * Description: Sends each paid WooCommerce order to the store's Streamline POS registers as a paid pickup order, with the customer's note and choices. It appears in the registers' Online Orders list.
- * Version: 0.5.2
+ * Version: 0.5.3
  * Requires at least: 6.0
  * Requires PHP: 7.4
  * Requires Plugins: woocommerce
@@ -352,7 +352,12 @@ final class Streamline_Order_Payload {
 	public static function instructions( array $order, ?int $streamline_total_cents = null, int $limit = self::INSTRUCTIONS_LIMIT ): string {
 		$limit  = max( self::INSTRUCTIONS_LIMIT, $limit );
 		$number = (string) $order['number'];
-		$head   = 'WEBSITE ORDER #' . $number . ' - paid online';
+		$head   = 'WEBSITE ORDER #' . $number;
+		$placed = self::placed_at( (string) ( $order['placed_at'] ?? '' ) );
+		if ( $placed !== null ) {
+			$head .= ' - placed ' . $placed->format( 'M j, g:i A' );
+		}
+		$head .= ' - paid online';
 		if ( $order['transaction_id'] !== '' ) {
 			$head .= ' (' . trim( ( $order['gateway'] ?? '' ) . ' ' . $order['transaction_id'] ) . ')';
 		}
@@ -601,7 +606,31 @@ final class Streamline_Order_Payload {
 			'external_reference'   => self::cut( 'WEB-' . $order['number'], 100 ),
 			'notify_customer'      => false,
 			'payments'             => array( $payment ),
-		);
+		) + self::placed_field( (string) ( $order['placed_at'] ?? '' ) );
+	}
+
+	/**
+	 * When the customer placed the order, read from WooCommerce's own time (ISO 8601 with
+	 * the site's offset), or null when there is none. Streamline shows it on the registers,
+	 * because an order held until the store opens arrives hours after it was placed.
+	 */
+	public static function placed_at( string $iso ): ?DateTimeImmutable {
+		if ( preg_match( '/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(Z|[+-]\d{2}:\d{2})$/', $iso ) !== 1 ) {
+			return null;
+		}
+		$time = DateTimeImmutable::createFromFormat( DATE_ATOM, str_replace( 'Z', '+00:00', $iso ) );
+		return $time instanceof DateTimeImmutable ? $time : null;
+	}
+
+	/**
+	 * The order request's placed_at, or nothing: a Streamline before its update ignores
+	 * the field, and an order with no time of its own is placed when it arrives.
+	 *
+	 * @return array<string, string>
+	 */
+	public static function placed_field( string $iso ): array {
+		$time = self::placed_at( $iso );
+		return $time === null ? array() : array( 'placed_at' => $time->format( DATE_ATOM ) );
 	}
 
 	/**
@@ -888,6 +917,7 @@ final class Streamline_Order_Push {
 			'last4'          => (string) $order->get_meta( self::META_LAST4 ),
 			'lines'          => $lines,
 			'customer_note'  => (string) $order->get_customer_note(),
+			'placed_at'      => $order->get_date_created() ? $order->get_date_created()->format( DATE_ATOM ) : '',
 		);
 	}
 

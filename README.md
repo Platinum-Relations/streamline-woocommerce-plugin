@@ -86,8 +86,8 @@ see [Updates](#updates).
    has loaded, so the customer never waits on it.
 3. **Streamline records a paid pickup order.** It uses your register items, prices and
    taxes, so the order is in your sales reports like any other.
-4. **Staff see it in Online Orders** on the register, with the website order number, the
-   customer's note, and each item with its choices.
+4. **Staff see it in Online Orders** on the register, with the website order number, when
+   the customer placed it, the customer's note, and each item with its choices.
 5. **The website order gets a note** with the register ticket number:
 
 <img src="docs/images/order-note.png" alt="Order note: Streamline: in the register as ticket ONORD-58188552 ($24.50)." width="400">
@@ -156,8 +156,8 @@ Fields** for WooCommerce, and from the order line's details for other add-on plu
 
 ### The order's notes
 
-The register order's notes start with the website order number and the customer's own
-note, then list every item with its choices. Streamline keeps 1,000 characters of notes,
+The register order's notes start with the website order number, when the customer placed
+it (in the store's time) and the customer's own note, then list every item with its choices. Streamline keeps 1,000 characters of notes,
 or 10,000 once it has the update that raises it (the plugin asks Streamline before each
 order). One salad with every topping is longer than 1,000. When the choices don't all fit:
 
@@ -230,7 +230,7 @@ emails, if you are unsure.
 
 For each paid order, and nothing else:
 
-- the website order number, the items and quantities, each item's chosen options (as
+- the website order number and when it was placed, the items and quantities, each item's chosen options (as
   add-ons on the line, and listed in the notes, where any that don't fit are counted), and
   the customer's note;
 - the customer's name, email and phone, which go on the register order;

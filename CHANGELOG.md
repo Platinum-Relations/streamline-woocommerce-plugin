@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.5.3
+
+- **When the customer placed the order.** Each order now tells Streamline when the
+  customer placed it on the website, and the notes start with it ("WEBSITE ORDER #1662 -
+  placed Oct 19, 11:42 AM - paid online"). An order placed after hours waits for the
+  store to open, so it can reach the registers hours after it was placed; the registers
+  now show the website's time, not only the time it arrived. A Streamline without its
+  update ignores the time and places the order as before.
+
 ## 0.5.2
 
 - **The customer's note comes first.** The register order's notes now start with the

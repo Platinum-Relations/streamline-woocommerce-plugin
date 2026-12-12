@@ -133,6 +133,16 @@ same( 'card brand and last 4 travel', array( 'Visa', '1111' ), array( $body['pay
 $no_card = Streamline_Order_Payload::order_body( order( array( 'card_brand' => '', 'last4' => '12', 'auth_code' => '' ) ), $items, 3800 );
 check( 'no brand and a bad last 4 are left out', ! isset( $no_card['payments'][0]['card_brand'] ) && ! isset( $no_card['payments'][0]['last4'] ) );
 same( 'without an auth code the transaction id is the authorization', '80012345', $no_card['payments'][0]['authorization'] );
+// When the customer placed it.
+$placed = order( array( 'placed_at' => '2026-10-19T11:42:07-06:00' ) );
+same( 'the order request carries when the customer placed it', '2026-10-19T11:42:07-06:00', Streamline_Order_Payload::order_body( $placed, $items, 3800 )['placed_at'] );
+check( 'an order with no time of its own sends none', ! array_key_exists( 'placed_at', $body ) );
+check( 'a time that is not ISO 8601 is left out', ! array_key_exists( 'placed_at', Streamline_Order_Payload::order_body( order( array( 'placed_at' => 'Oct 19' ) ), $items, 3800 ) ) );
+same( 'a UTC time is sent with its offset', '2026-10-19T17:42:07+00:00', Streamline_Order_Payload::order_body( order( array( 'placed_at' => '2026-10-19T17:42:07Z' ) ), $items, 3800 )['placed_at'] );
+$placed_text = Streamline_Order_Payload::instructions( $placed );
+check( 'the notes say when it was placed, in the store\'s time', strpos( $placed_text, 'WEBSITE ORDER #2003 - placed Oct 19, 11:42 AM - paid online (Authorize.Net 80012345)' ) === 0, $placed_text );
+check( 'without a time the notes start as before', strpos( Streamline_Order_Payload::instructions( order() ), 'WEBSITE ORDER #2003 - paid online' ) === 0 );
+
 same( 'a nameless customer is "Website customer"', 'Website customer', Streamline_Order_Payload::order_body( order( array( 'customer_name' => '' ) ), $items, 3800 )['customer_name'] );
 
 // Web orders never put an alert on the registers.
