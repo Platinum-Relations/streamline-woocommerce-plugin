@@ -129,15 +129,18 @@ for a missing match.
 
 ## Prices and tax
 
-- Streamline prices the order with your register items and your taxes. The amount recorded
-  in Streamline is Streamline's total.
-- If Streamline's total differs from what the website charged, the register order's notes
-  say so, with both amounts.
-- **Why they can differ by a cent or two:** if a register item's price has tax added on
-  top, while the website shows the price with tax included, buying 2 or more can round
-  differently. Use **Check mapped items** to see prices side by side. For items people
-  often buy several of, map them to a Website copy (tax included) or set the register price
-  so the two agree.
+Every order is recorded in Streamline for exactly what the customer was charged.
+
+- Streamline prices each order with your register items and your taxes.
+- A register item whose price has tax added on top can round a cent differently when
+  bought two or three at a time ($7.01 for two $3.50 items). When a matched line doesn't
+  price to the cent, that line goes in as its **Website copy** instead. Its price already
+  includes tax, so it multiplies exactly.
+- **Check mapped items** prices one and two of each item and tells you which items do
+  this. To keep such an item on the register's own item at every quantity, price it in
+  Streamline with tax included.
+- Website coupons and fees aren't copied to Streamline. When the website's total differs
+  for that reason, the register order's notes show both amounts.
 
 ## Updates
 

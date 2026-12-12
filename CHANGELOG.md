@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.4.2
+
+- Every order is recorded in Streamline for exactly what the customer was charged. A
+  register item priced before tax can round a cent differently when bought two or three
+  at a time. When a mapped line doesn't price to the cent, that line goes in as its Website
+  copy, whose price includes tax.
+- **Check mapped items** also prices two of each, and says which items go in as their
+  Website copy when bought in multiples.
+
 ## 0.4.1
 
 - Web orders no longer put any notice on the registers, so a register is never interrupted

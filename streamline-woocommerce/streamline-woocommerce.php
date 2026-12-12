@@ -3,7 +3,7 @@
  * Plugin Name: Streamline POS for WooCommerce
  * Plugin URI: https://github.com/Platinum-Relations/streamline-woocommerce-plugin
  * Description: Sends each paid WooCommerce order to the store's Streamline POS registers as a paid pickup order, with every option the customer picked. It appears in the registers' Online Orders list.
- * Version: 0.4.1
+ * Version: 0.4.2
  * Requires at least: 6.0
  * Requires PHP: 7.4
  * Requires Plugins: woocommerce
@@ -99,6 +99,32 @@ final class Streamline_Order_Payload {
 			$items[]    = isset( $map[ $website_id ] )
 				? array( 'variant_id' => (int) $map[ $website_id ], 'quantity' => $quantity )
 				: array( 'sku' => $line['sku'], 'quantity' => $quantity );
+		}
+		return $items;
+	}
+
+	/**
+	 * Keeps a mapped line only where Streamline prices it to the cent of what the website
+	 * charged for it. A register item priced before tax can round a cent differently when
+	 * bought two or three at a time; such a line goes in as its Website copy instead, whose
+	 * price already includes tax and so multiplies exactly. Discounts are left out of the
+	 * comparison (list_cents is the line before any coupon), so a coupon never costs a
+	 * mapping.
+	 *
+	 * @param array<int, array{quantity:int, sku:string, list_cents?:int}> $lines
+	 * @param array<int, array{quantity:int, sku?:string, variant_id?:int}> $items same order as $lines
+	 * @param array<int, int|null> $quoted Streamline's total for each mapped line alone, by line index
+	 * @return array<int, array{quantity:int, sku?:string, variant_id?:int}>
+	 */
+	public static function exact_items( array $lines, array $items, array $quoted ): array {
+		foreach ( $items as $index => $item ) {
+			if ( ! isset( $item['variant_id'] ) || ! isset( $lines[ $index ]['list_cents'] ) ) {
+				continue;
+			}
+			$streamline = $quoted[ $index ] ?? null;
+			if ( $streamline === null || (int) $streamline !== (int) $lines[ $index ]['list_cents'] ) {
+				$items[ $index ] = array( 'sku' => $lines[ $index ]['sku'], 'quantity' => $item['quantity'] );
+			}
 		}
 		return $items;
 	}
@@ -357,6 +383,7 @@ final class Streamline_Order_Push {
 
 		$plain = self::describe( $order );
 		$items = Streamline_Order_Payload::items_for_lines( $plain['lines'], self::item_map() );
+		$items = Streamline_Order_Payload::exact_items( $plain['lines'], $items, self::quote_each_mapped( $items ) );
 		$quote = self::call( 'POST', '/quote', array( 'order_type' => 'pickup', 'items' => $items ) );
 
 		$unmatched = in_array( (string) ( $quote['body']['error'] ?? '' ), array( 'item_unavailable', 'item_not_found', 'sku_not_found', 'sku_ambiguous' ), true );
@@ -390,6 +417,25 @@ final class Streamline_Order_Push {
 
 	}
 
+	/**
+	 * Streamline's total for each mapped line on its own (the server rounds tax per line,
+	 * so the lines of an order add up to the order). Null where the quote failed.
+	 *
+	 * @param array<int, array{quantity:int, sku?:string, variant_id?:int}> $items
+	 * @return array<int, int|null>
+	 */
+	private static function quote_each_mapped( array $items ): array {
+		$quoted = array();
+		foreach ( $items as $index => $item ) {
+			if ( ! isset( $item['variant_id'] ) ) {
+				continue;
+			}
+			$result           = self::call( 'POST', '/quote', array( 'order_type' => 'pickup', 'items' => array( $item ) ) );
+			$quoted[ $index ] = $result['status'] === 200 ? (int) ( $result['body']['data']['total_cents'] ?? 0 ) : null;
+		}
+		return $quoted;
+	}
+
 	/** @return array{number:string, total_cents:int, customer_name:string, customer_email:string, customer_phone:string, transaction_id:string, auth_code:string, card_brand:string, last4:string, lines:array, customer_note:string} */
 	private static function describe( WC_Order $order ): array {
 		$lines = array();
@@ -404,6 +450,7 @@ final class Streamline_Order_Push {
 				'sku'          => Streamline_Order_Payload::sku_for( (int) $item->get_product_id(), (int) $item->get_variation_id() ),
 				'product_id'   => (int) $item->get_product_id(),
 				'variation_id' => (int) $item->get_variation_id(),
+				'list_cents'   => (int) round( ( (float) $item->get_subtotal() + (float) $item->get_subtotal_tax() ) * 100 ),
 				'options'  => $options,
 			);
 		}
@@ -546,7 +593,7 @@ final class Streamline_Order_Push_Admin {
 		submit_button( 'Price one product', 'secondary', 'submit', false, $secret === '' ? array( 'disabled' => 'disabled' ) : array() );
 		echo '</form>';
 
-		echo '<h2>Check the mapped items</h2><p>Prices each mapped item through Streamline and compares it with the website price. Nothing is saved.</p>';
+		echo '<h2>Check the mapped items</h2><p>Prices each mapped item through Streamline, one and two at a time, and compares it with the website price. Nothing is saved.</p>';
 		echo '<form method="post" action="' . esc_url( admin_url( 'admin-post.php' ) ) . '">';
 		wp_nonce_field( 'streamline_order_push_check' );
 		echo '<input type="hidden" name="action" value="streamline_order_push_check">';
@@ -660,7 +707,11 @@ final class Streamline_Order_Push_Admin {
 			} elseif ( $website === null ) {
 				$verdict = 'No such website item';
 			} elseif ( $total === $website ) {
-				$verdict = 'Match';
+				$double  = Streamline_Order_Push::call( 'POST', '/quote', array( 'order_type' => 'pickup', 'items' => array( array( 'variant_id' => $variant_id, 'quantity' => 2 ) ) ) );
+				$twice   = $double['status'] === 200 ? (int) ( $double['body']['data']['total_cents'] ?? 0 ) : null;
+				$verdict = $twice === null || $twice === 2 * $website
+					? 'Match'
+					: 'Match (when bought 2 or more, goes in as its Website copy so the total is exact)';
 			} else {
 				$verdict = sprintf( 'Differs by $%s', number_format( abs( $total - $website ) / 100, 2 ) );
 			}
