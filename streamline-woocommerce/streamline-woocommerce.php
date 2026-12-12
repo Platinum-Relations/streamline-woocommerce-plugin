@@ -38,9 +38,10 @@
  * writes order item meta) goes on every line as add-ons, by group and choice name, the
  * Website copy as much as the register item; Streamline matches them to the item's option
  * groups by name. The order's special instructions list them too, after the customer's
- * note. Streamline keeps 1,000 characters there, so on a big order the choices that do not
- * fit are counted under their item and the last line names the website order that has
- * them all: nothing is left out without saying so.
+ * note. Streamline keeps 1,000 characters there, or what its GET /account publishes
+ * (10,000 after its update); on an order bigger than that, the choices that do not fit
+ * are counted under their item and the last line names the website order that has them
+ * all: nothing is left out without saying so.
  *
  * If a product has no Streamline item yet and the fallback items are configured, the
  * whole order goes in as N x $1.00 + M x $0.01 instead, with every item in the notes.
@@ -64,11 +65,15 @@ if ( ! defined( 'ABSPATH' ) && PHP_SAPI !== 'cli' ) {
  */
 final class Streamline_Order_Payload {
 
-	/** Streamline keeps up to this many characters of an order's special instructions. */
+	/**
+	 * The special instructions every Streamline takes. One that publishes a larger limit
+	 * (GET /account, limits.special_instructions) gets that many instead.
+	 */
 	const INSTRUCTIONS_LIMIT = 1000;
 	/**
-	 * The customer's own note is shown whole up to this length, however many choices the
-	 * order has; a longer one ends by naming the website order that has the rest.
+	 * The customer's own note is shown whole up to this length, or a fifth of a larger
+	 * limit, however many choices the order has; a longer one ends by naming the website
+	 * order that has the rest.
 	 */
 	const CUSTOMER_NOTE_LIMIT = 500;
 	const NOTICE_TITLE_LIMIT  = 120;
@@ -328,15 +333,17 @@ final class Streamline_Order_Payload {
 	 * number, the customer's own note (an allergy must never be the part that is cut), a
 	 * total that differs, then every item with the customer's choices.
 	 *
-	 * Streamline keeps 1,000 characters, which one salad with every topping can fill. When
-	 * the choices do not all fit, each item still gets its heading, the choices that fit
+	 * Streamline keeps $limit characters: 1,000 before its update, 10,000 after, either of
+	 * which a big enough order can fill. When the choices do not all fit, each item still
+	 * gets its heading, the choices that fit
 	 * are shown in full, and what is left is counted under the item it belongs to and in a
 	 * last line naming the website order, so staff know to look and nothing goes missing
 	 * without a word.
 	 *
 	 * @param array{number:string, transaction_id:string, lines:array<int, array{quantity:int, name:string, options:array<string,string>, choices?:array}>, customer_note:string} $order
 	 */
-	public static function instructions( array $order, ?int $streamline_total_cents = null ): string {
+	public static function instructions( array $order, ?int $streamline_total_cents = null, int $limit = self::INSTRUCTIONS_LIMIT ): string {
+		$limit  = max( self::INSTRUCTIONS_LIMIT, $limit );
 		$number = (string) $order['number'];
 		$head   = 'WEBSITE ORDER #' . $number . ' - paid online';
 		if ( $order['transaction_id'] !== '' ) {
@@ -344,7 +351,7 @@ final class Streamline_Order_Payload {
 		}
 		$note = trim( (string) $order['customer_note'] );
 		if ( $note !== '' ) {
-			$head .= "\nNote: " . self::cut( $note, self::CUSTOMER_NOTE_LIMIT, '... (the rest is on website order #' . $number . ')' );
+			$head .= "\nNote: " . self::cut( $note, max( self::CUSTOMER_NOTE_LIMIT, intdiv( $limit, 5 ) ), '... (the rest is on website order #' . $number . ')' );
 		}
 		if ( $streamline_total_cents !== null && $streamline_total_cents !== $order['total_cents'] ) {
 			$head .= "\nWebsite charged $" . number_format( $order['total_cents'] / 100, 2 ) . ', Streamline total $' . number_format( $streamline_total_cents / 100, 2 ) . '.';
@@ -367,12 +374,12 @@ final class Streamline_Order_Payload {
 			$total_choices += $item['count'];
 			$items[]        = $item;
 		}
-		if ( mb_strlen( $full ) <= self::INSTRUCTIONS_LIMIT ) {
+		if ( mb_strlen( $full ) <= $limit ) {
 			return $full;
 		}
 
 		// Room for the last line at its longest, so it always fits.
-		$room = self::INSTRUCTIONS_LIMIT - mb_strlen( $head ) - mb_strlen( self::left_over( count( $items ), $total_choices, $number ) );
+		$room = $limit - mb_strlen( $head ) - mb_strlen( self::left_over( count( $items ), $total_choices, $number ) );
 		$kept = 0;
 		foreach ( $items as $item ) {
 			$kept += mb_strlen( $item['title'] ) + ( $item['count'] > 0 ? mb_strlen( self::left_under( $item['count'] ) ) : 0 );
@@ -390,7 +397,7 @@ final class Streamline_Order_Payload {
 				$room -= mb_strlen( $item['title'] );
 				$shown++;
 			}
-			return self::cut( $text . self::left_over( count( $items ) - $shown, $total_choices, $number ), self::INSTRUCTIONS_LIMIT, '' );
+			return self::cut( $text . self::left_over( count( $items ) - $shown, $total_choices, $number ), $limit, '' );
 		}
 
 		// Every heading and every "+N more" line is reserved; choices fill what is left.
@@ -475,7 +482,7 @@ final class Streamline_Order_Payload {
 		if ( $missing > 0 ) {
 			$text .= self::left_over( 0, $missing, $number );
 		}
-		return self::cut( $text, self::INSTRUCTIONS_LIMIT, '' );
+		return self::cut( $text, $limit, '' );
 	}
 
 	/**
@@ -561,7 +568,7 @@ final class Streamline_Order_Payload {
 	 * @param array<int, array{variant_id:int, quantity:int}> $items
 	 * @return array<string, mixed>
 	 */
-	public static function order_body( array $order, array $items, int $total_cents ): array {
+	public static function order_body( array $order, array $items, int $total_cents, int $instructions_limit = self::INSTRUCTIONS_LIMIT ): array {
 		$payment = array(
 			'type'          => 'external',
 			'amount_cents'  => $total_cents,
@@ -582,12 +589,23 @@ final class Streamline_Order_Payload {
 			'customer_email'       => $order['customer_email'],
 			'customer_phone'       => self::cut( $order['customer_phone'], 40 ),
 			'order_type'           => 'pickup',
-			'special_instructions' => self::instructions( $order, $total_cents ),
+			'special_instructions' => self::instructions( $order, $total_cents, $instructions_limit ),
 			'expected_total_cents' => $total_cents,
 			'external_reference'   => self::cut( 'WEB-' . $order['number'], 100 ),
 			'notify_customer'      => false,
 			'payments'             => array( $payment ),
 		);
+	}
+
+	/**
+	 * The instructions limit in a GET /account answer, never below the 1,000 every
+	 * Streamline takes.
+	 *
+	 * @param array<string, mixed> $account
+	 */
+	public static function published_limit( array $account ): int {
+		$published = $account['data']['limits']['special_instructions'] ?? null;
+		return is_int( $published ) && $published > self::INSTRUCTIONS_LIMIT ? $published : self::INSTRUCTIONS_LIMIT;
 	}
 
 	/** One key per website order, identical on every retry, so Streamline never takes it twice. */
@@ -772,7 +790,7 @@ final class Streamline_Order_Push {
 		}
 		$total = (int) ( $quote['body']['data']['total_cents'] ?? 0 );
 
-		$body   = Streamline_Order_Payload::order_body( $plain, $items, $total );
+		$body   = Streamline_Order_Payload::order_body( $plain, $items, $total, self::instructions_limit() );
 		$key    = Streamline_Order_Payload::idempotency_key( wp_parse_url( home_url(), PHP_URL_HOST ), (string) $order->get_id() );
 		$result = self::call( 'POST', '/orders', $body, $key );
 		if ( $result['status'] !== 201 && $result['status'] !== 200 ) {
@@ -785,6 +803,16 @@ final class Streamline_Order_Push {
 		$order->save_meta_data();
 		$order->add_order_note( 'Streamline: in the register as ticket ' . $ticket . ' ($' . number_format( $total / 100, 2 ) . ').' );
 
+	}
+
+	/**
+	 * How many characters of special instructions this Streamline takes: what GET
+	 * /account publishes, or 1,000, which every Streamline takes, when it publishes none
+	 * or cannot be asked. Asked on every order, so a Streamline update counts at once.
+	 */
+	public static function instructions_limit(): int {
+		$account = self::call( 'GET', '/account', array() );
+		return Streamline_Order_Payload::published_limit( $account['status'] === 200 ? $account['body'] : array() );
 	}
 
 	/**

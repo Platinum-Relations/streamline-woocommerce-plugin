@@ -246,6 +246,25 @@ check( 'the twice-bought salad says how many of its choices are not shown', (boo
 check( 'the last line says where to read every choice', substr( $text, -strlen( 'on website order #2061' ) ) === 'on website order #2061', $text );
 check( 'a small item is shown whole, not cut short for the salads before it', strpos( $text, "1x Soup of the day\n   Size: Bowl\n   Bread: Sourdough" ) !== false, $text );
 
+// A Streamline that publishes 10,000 characters gets every choice, in full.
+same( 'the published instructions limit is used', 10000, Streamline_Order_Payload::published_limit( array( 'data' => array( 'limits' => array( 'special_instructions' => 10000 ) ) ) ) );
+same( 'a Streamline that publishes no limit gets 1,000', 1000, Streamline_Order_Payload::published_limit( array() ) );
+same( 'a published limit below 1,000 is not used', 1000, Streamline_Order_Payload::published_limit( array( 'data' => array( 'limits' => array( 'special_instructions' => 400 ) ) ) ) );
+same( 'a published limit that is not a number is not used', 1000, Streamline_Order_Payload::published_limit( array( 'data' => array( 'limits' => array( 'special_instructions' => '99999' ) ) ) ) );
+$roomy = Streamline_Order_Payload::instructions( $busy, 4500, 10000 );
+$listed = 0;
+foreach ( explode( "\n", $roomy ) as $row ) {
+	if ( preg_match( '/^   [^:+]+: (.+)$/', $row, $m ) ) {
+		$listed += count( explode( ', ', $m[1] ) );
+	}
+}
+same( 'with 10,000 characters every choice is listed', $total_choices, $listed );
+check( 'with 10,000 characters nothing is counted as left out', strpos( $roomy, 'more choice' ) === false && mb_strlen( $roomy ) <= 10000, $roomy );
+same( 'the order request carries the larger instructions', $roomy, Streamline_Order_Payload::order_body( $busy, array(), 4500, 10000 )['special_instructions'] );
+same( 'a Streamline that takes 1,000 still gets at most 1,000', true, mb_strlen( Streamline_Order_Payload::order_body( $busy, array(), 4500 )['special_instructions'] ) <= 1000 );
+$long_note = Streamline_Order_Payload::instructions( order( array( 'customer_note' => str_repeat( 'n', 2000 ) ) ), null, 10000 );
+check( 'with 10,000 characters a 2,000-character note is kept whole', strpos( $long_note, 'Note: ' . str_repeat( 'n', 2000 ) . "\n" ) !== false, $long_note );
+
 $busy_items = Streamline_Order_Payload::items_for_lines( $busy['lines'], array( 1321 => 52466 ) );
 same( 'each salad carries all 84 choices as add-ons', array( 84, 84 ), array(
 	array_sum( array_map( static function ( $m ) { return count( $m['choices'] ); }, $busy_items[0]['modifiers'] ) ),

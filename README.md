@@ -147,7 +147,8 @@ Fields** for WooCommerce, and from the order line's details for other add-on plu
 
 - Choices go by name, on every line, including an item that goes in as its Website copy.
   Where the register item has an add-on group with the same name, the choices land on the
-  line. Keeping add-ons on website orders needs a Streamline update.
+  line. A choice it has no group for is kept on the line as a note in the customer's
+  words. Keeping add-ons on website orders needs a Streamline update.
 - If the register item is missing a group or a choice, the drawer shows which ones. Click
   **Add to** *item* and the plugin creates them in Streamline, named exactly as on the
   website. Nothing is created until you click, and prices are never changed.
@@ -157,7 +158,8 @@ Fields** for WooCommerce, and from the order line's details for other add-on plu
 
 The register order's notes start with the website order number and the customer's own
 note, then list every item with its choices. Streamline keeps 1,000 characters of notes,
-and one salad with every topping can be longer than that. When the choices don't all fit:
+or 10,000 once it has the update that raises it (the plugin asks Streamline before each
+order). One salad with every topping is longer than 1,000. When the choices don't all fit:
 
 - every item is still listed, and items with only a few choices are shown in full;
 - under an item whose choices don't all fit, a line says how many more there are
