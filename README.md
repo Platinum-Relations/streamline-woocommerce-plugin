@@ -105,6 +105,10 @@ What it does for you:
 - **Send by hand.** To send an order yourself, open it and choose
   **Order actions → Send to the Streamline register**. If it is already in, the plugin says
   so and doesn't send it again.
+- **Pause any time.** **Settings → Send paid orders to the registers** switches sending
+  off and on. Orders paid while it is off stay on the website only.
+
+<img src="docs/images/settings.png" alt="Settings: the connected store key, and how orders arrive: Send paid orders to the registers switched on, pickup, sent at opening when closed, no alerts on the register" width="760">
 
 ## Matching website items to register items
 
