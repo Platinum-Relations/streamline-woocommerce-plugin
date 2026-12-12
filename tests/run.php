@@ -141,6 +141,12 @@ check( 'a time that is not ISO 8601 is left out', ! array_key_exists( 'placed_at
 same( 'a UTC time is sent with its offset', '2026-10-19T17:42:07+00:00', Streamline_Order_Payload::order_body( order( array( 'placed_at' => '2026-10-19T17:42:07Z' ) ), $items, 3800 )['placed_at'] );
 $placed_text = Streamline_Order_Payload::instructions( $placed );
 check( 'the notes say when it was placed, in the store\'s time', strpos( $placed_text, 'WEBSITE ORDER #2003 - placed Oct 19, 11:42 AM - paid online (Authorize.Net 80012345)' ) === 0, $placed_text );
+$utc_site = order( array( 'placed_at' => '2026-11-11T17:34:20+00:00', 'store_timezone' => 'America/Denver' ) );
+check( 'a website on UTC still shows the store\'s time', strpos( Streamline_Order_Payload::instructions( $utc_site ), 'WEBSITE ORDER #2003 - placed Nov 11, 10:34 AM - paid online' ) === 0, Streamline_Order_Payload::instructions( $utc_site ) );
+same( 'the order request keeps the website\'s own time', '2026-11-11T17:34:20+00:00', Streamline_Order_Payload::order_body( $utc_site, $items, 3800 )['placed_at'] );
+same( 'the store\'s time zone is read from the account', 'America/Denver', Streamline_Order_Payload::store_timezone( array( 'data' => array( 'site' => array( 'timezone' => 'America/Denver' ) ) ) ) );
+same( 'an unknown time zone is ignored', '', Streamline_Order_Payload::store_timezone( array( 'data' => array( 'site' => array( 'timezone' => 'Mars/Olympus' ) ) ) ) );
+same( 'an account without one has none', '', Streamline_Order_Payload::store_timezone( array() ) );
 check( 'without a time the notes start as before', strpos( Streamline_Order_Payload::instructions( order() ), 'WEBSITE ORDER #2003 - paid online' ) === 0 );
 
 same( 'a nameless customer is "Website customer"', 'Website customer', Streamline_Order_Payload::order_body( order( array( 'customer_name' => '' ) ), $items, 3800 )['customer_name'] );

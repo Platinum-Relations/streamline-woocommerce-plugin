@@ -354,6 +354,9 @@ final class Streamline_Order_Payload {
 		$number = (string) $order['number'];
 		$head   = 'WEBSITE ORDER #' . $number;
 		$placed = self::placed_at( (string) ( $order['placed_at'] ?? '' ) );
+		if ( $placed !== null && ( $order['store_timezone'] ?? '' ) !== '' ) {
+			$placed = $placed->setTimezone( new DateTimeZone( $order['store_timezone'] ) );
+		}
 		if ( $placed !== null ) {
 			$head .= ' - placed ' . $placed->format( 'M j, g:i A' );
 		}
@@ -653,6 +656,18 @@ final class Streamline_Order_Payload {
 		);
 	}
 
+	/**
+	 * The store's time zone as Streamline publishes it in GET /account ("America/Denver"),
+	 * or '' when it publishes none PHP knows. The notes say when an order was placed in
+	 * the store's time: the website's own zone can differ (WordPress is often left on UTC).
+	 *
+	 * @param array<string, mixed> $account
+	 */
+	public static function store_timezone( array $account ): string {
+		$zone = $account['data']['site']['timezone'] ?? '';
+		return is_string( $zone ) && in_array( $zone, DateTimeZone::listIdentifiers(), true ) ? $zone : '';
+	}
+
 	/** One key per website order, identical on every retry, so Streamline never takes it twice. */
 	public static function idempotency_key( string $site, string $order_id ): string {
 		return 'woo-' . substr( preg_replace( '/[^a-z0-9.-]/', '', strtolower( $site ) ), 0, 60 ) . '-' . $order_id;
@@ -814,8 +829,10 @@ final class Streamline_Order_Push {
 		$order->update_meta_data( self::META_ATTEMPTS, $attempt );
 		$order->save_meta_data();
 
-		$plain  = self::describe( $order );
-		$limits = self::limits();
+		$plain                   = self::describe( $order );
+		$account                 = self::account();
+		$limits                  = Streamline_Order_Payload::published_limits( $account );
+		$plain['store_timezone'] = Streamline_Order_Payload::store_timezone( $account );
 		$items  = Streamline_Order_Payload::items_for_lines( $plain['lines'], self::item_map(), $limits );
 		$items = Streamline_Order_Payload::exact_items( $plain['lines'], $items, self::quote_each_mapped( $items ) );
 		$quote = self::call( 'POST', '/quote', array( 'order_type' => 'pickup', 'items' => $items ) );
@@ -852,16 +869,15 @@ final class Streamline_Order_Push {
 	}
 
 	/**
-	 * This Streamline's order limits (special instructions, add-on groups per line,
-	 * choices per group): what GET /account publishes, or the ones every Streamline takes
-	 * when it publishes none or cannot be asked. Asked on every order, so a Streamline
-	 * update counts at once.
+	 * What this Streamline publishes in GET /account (its order limits and the store's
+	 * time zone), or nothing when it cannot be asked. Asked on every order, so a
+	 * Streamline update counts at once.
 	 *
-	 * @return array{special_instructions:int, modifier_groups_per_line:int, choices_per_group:int}
+	 * @return array<string, mixed>
 	 */
-	public static function limits(): array {
+	public static function account(): array {
 		$account = self::call( 'GET', '/account', array() );
-		return Streamline_Order_Payload::published_limits( $account['status'] === 200 ? $account['body'] : array() );
+		return $account['status'] === 200 && is_array( $account['body'] ) ? $account['body'] : array();
 	}
 
 	/**
