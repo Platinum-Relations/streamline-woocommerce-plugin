@@ -3,7 +3,7 @@
  * Plugin Name: Streamline POS for WooCommerce
  * Plugin URI: https://github.com/Platinum-Relations/streamline-woocommerce-plugin
  * Description: Sends each paid WooCommerce order to the store's Streamline POS registers as a paid pickup order, with every option the customer picked. It appears in the registers' Online Orders list.
- * Version: 0.4.2
+ * Version: 0.5.0
  * Requires at least: 6.0
  * Requires PHP: 7.4
  * Requires Plugins: woocommerce
@@ -11,11 +11,14 @@
  * Update URI: https://github.com/Platinum-Relations/streamline-woocommerce-plugin
  *
  * Updates: new versions come from this plugin's GitHub releases and appear on the Plugins
- * screen like any other update; "Enable auto-updates" there installs them unattended.
+ * screen like any other update. Settings -> "Install updates automatically" (on unless
+ * switched off) tells WordPress to install them unattended, with its usual rollback if a
+ * site breaks.
  *
- * Settings: WooCommerce -> Streamline (the API address and the store's secret key, with a
- * button that prices one product without saving anything). A wp-config.php constant wins
- * over the screen, for a host that prefers secrets in files:
+ * Screen: WooCommerce -> Streamline. Overview (connection and setup), Items (each website
+ * product matched to a register item, its choices to the item's add-on groups), Settings
+ * and Help. A wp-config.php constant wins over the screen, for a host that prefers secrets
+ * in files:
  *
  *   define( 'STREAMLINE_API_BASE', 'https://stlpos.com/api/commerce/v1' );
  *   define( 'STREAMLINE_SECRET_KEY', 'sk_...' );
@@ -29,8 +32,13 @@
  * not mapped arrives as its copy in the store's "Website" category, whose SKU is
  * WEB-<WooCommerce id>, with the website's price and the store's taxes included in it, so
  * an order is never refused for a missing mapping. The settings screen checks every mapped
- * item's Streamline price against the website price. A pushed line carries no options or note, so the customer's choices travel in
- * the order's special instructions, which the register shows on the check.
+ * item's Streamline price against the website price.
+ *
+ * Choices: what the customer picked (Advanced Product Fields, or any add-on plugin that
+ * writes order item meta) goes on each matched line as add-ons, by group and choice name;
+ * Streamline matches them to the register item's option groups by name. Every choice also
+ * travels in the order's special instructions, so nothing is lost where a choice has no
+ * match yet or the register does not show add-ons on online orders.
  *
  * If a product has no Streamline item yet and the fallback items are configured, the
  * whole order goes in as N x $1.00 + M x $0.01 instead, with every item in the notes.
@@ -58,6 +66,7 @@ final class Streamline_Order_Payload {
 	const NOTICE_TITLE_LIMIT = 120;
 	const NOTICE_TEXT_LIMIT  = 500;
 	const MAX_DOLLARS        = 999;
+	const MAX_MODIFIER_GROUPS = 30;
 	const PAYMENT_LABEL_LIMIT = 60;
 
 	/**
@@ -87,18 +96,28 @@ final class Streamline_Order_Payload {
 	 * One Streamline line per website line: the register's own item when the store mapped
 	 * the website item to it, otherwise the website copy named by SKU.
 	 *
-	 * @param array<int, array{quantity:int, sku:string, product_id?:int, variation_id?:int}> $lines
+	 * A matched line carries the customer's choices as add-ons. A Website copy has no
+	 * option groups, so its choices travel in the instructions only.
+	 *
+	 * @param array<int, array{quantity:int, sku:string, product_id?:int, variation_id?:int, choices?:array}> $lines
 	 * @param array<int, int> $map website product or variation id => Streamline variant id
-	 * @return array<int, array{quantity:int, sku?:string, variant_id?:int}>
+	 * @return array<int, array{quantity:int, sku?:string, variant_id?:int, modifiers?:array}>
 	 */
 	public static function items_for_lines( array $lines, array $map = array() ): array {
 		$items = array();
 		foreach ( $lines as $line ) {
 			$quantity   = max( 1, (int) $line['quantity'] );
 			$website_id = (int) ( ( $line['variation_id'] ?? 0 ) > 0 ? $line['variation_id'] : ( $line['product_id'] ?? 0 ) );
-			$items[]    = isset( $map[ $website_id ] )
-				? array( 'variant_id' => (int) $map[ $website_id ], 'quantity' => $quantity )
-				: array( 'sku' => $line['sku'], 'quantity' => $quantity );
+			if ( ! isset( $map[ $website_id ] ) ) {
+				$items[] = array( 'sku' => $line['sku'], 'quantity' => $quantity );
+				continue;
+			}
+			$item      = array( 'variant_id' => (int) $map[ $website_id ], 'quantity' => $quantity );
+			$modifiers = self::modifiers( (array) ( $line['choices'] ?? array() ) );
+			if ( $modifiers ) {
+				$item['modifiers'] = $modifiers;
+			}
+			$items[] = $item;
 		}
 		return $items;
 	}
@@ -109,7 +128,8 @@ final class Streamline_Order_Payload {
 	 * bought two or three at a time; such a line goes in as its Website copy instead, whose
 	 * price already includes tax and so multiplies exactly. Discounts are left out of the
 	 * comparison (list_cents is the line before any coupon), so a coupon never costs a
-	 * mapping.
+	 * mapping. The copy has no option groups, so the line's add-ons stay in the
+	 * instructions.
 	 *
 	 * @param array<int, array{quantity:int, sku:string, list_cents?:int}> $lines
 	 * @param array<int, array{quantity:int, sku?:string, variant_id?:int}> $items same order as $lines
@@ -150,6 +170,118 @@ final class Streamline_Order_Payload {
 			}
 		}
 		return array( 'map' => $map, 'bad' => $bad );
+	}
+
+	/**
+	 * The customer's choices on one line as order-line add-ons: each group by name with
+	 * the choices picked in it, or the typed answer. Streamline matches them to the
+	 * register item's option groups by name and leaves out any it cannot match, so a
+	 * choice never stops an order.
+	 *
+	 * @param array<int, array{group?:string, choices?:array<int, string>, text?:string}> $choices
+	 * @return array<int, array{group:string, choices?:array<int, string>, text?:string}>
+	 */
+	public static function modifiers( array $choices ): array {
+		$out = array();
+		foreach ( $choices as $choice ) {
+			if ( count( $out ) >= self::MAX_MODIFIER_GROUPS ) {
+				break;
+			}
+			$group = trim( (string) ( $choice['group'] ?? '' ) );
+			if ( $group === '' ) {
+				continue;
+			}
+			if ( array_key_exists( 'text', $choice ) ) {
+				$text = trim( (string) $choice['text'] );
+				if ( $text !== '' ) {
+					$out[] = array( 'group' => self::cut( $group, 100, '' ), 'text' => self::cut( $text, 200 ) );
+				}
+				continue;
+			}
+			$picked = array();
+			foreach ( (array) ( $choice['choices'] ?? array() ) as $name ) {
+				$name = trim( (string) $name );
+				if ( $name !== '' && ! in_array( $name, $picked, true ) ) {
+					$picked[] = self::cut( $name, 100, '' );
+				}
+			}
+			if ( $picked ) {
+				$out[] = array( 'group' => self::cut( $group, 100, '' ), 'choices' => array_slice( $picked, 0, 50 ) );
+			}
+		}
+		return $out;
+	}
+
+	/**
+	 * Choices recorded by Advanced Product Fields (its hidden _wapf_meta on an order line).
+	 * A choice field's raw value is the slugs picked, turned back into their labels with
+	 * the product's field definitions, so a label with a comma in it survives. A field the
+	 * product no longer defines falls back to the text the order stored.
+	 *
+	 * @param array<string, mixed> $wapf_meta field id => {id, label, value, raw}
+	 * @param array<string, array{label:string, kind:string, choices:array<int, array{slug:string, label:string}>}> $fields field id => definition
+	 * @return array<int, array{group:string, choices?:array<int, string>, text?:string}>
+	 */
+	public static function choices_from_wapf( array $wapf_meta, array $fields ): array {
+		$out = array();
+		foreach ( $wapf_meta as $key => $entry ) {
+			if ( ! is_array( $entry ) ) {
+				continue;
+			}
+			$id    = (string) ( $entry['id'] ?? $key );
+			$group = trim( html_entity_decode( (string) ( $entry['label'] ?? '' ), ENT_QUOTES, 'UTF-8' ) );
+			$raw   = $entry['raw'] ?? '';
+			$def   = $fields[ $id ] ?? null;
+			if ( $group === '' ) {
+				continue;
+			}
+			if ( is_array( $def ) && $def['kind'] === 'text' ) {
+				$out[] = array( 'group' => $group, 'text' => is_array( $raw ) ? implode( ', ', $raw ) : (string) $raw );
+				continue;
+			}
+			if ( is_array( $def ) && $def['choices'] ) {
+				$labels = array();
+				foreach ( $def['choices'] as $choice ) {
+					$labels[ (string) $choice['slug'] ] = (string) $choice['label'];
+				}
+				$picked = array();
+				foreach ( is_array( $raw ) ? $raw : explode( ',', (string) $raw ) as $slug ) {
+					$slug = trim( (string) $slug );
+					if ( isset( $labels[ $slug ] ) ) {
+						$picked[] = $labels[ $slug ];
+					}
+				}
+				if ( $picked ) {
+					$out[] = array( 'group' => $group, 'choices' => $picked );
+				}
+				continue;
+			}
+			$value = trim( html_entity_decode( (string) ( $entry['value'] ?? '' ), ENT_QUOTES, 'UTF-8' ) );
+			if ( $value === '' ) {
+				continue;
+			}
+			$out[] = is_array( $raw )
+				? array( 'group' => $group, 'choices' => self::split_choices( $value ) )
+				: array( 'group' => $group, 'text' => $value );
+		}
+		return $out;
+	}
+
+	/**
+	 * "Italian, Ranch (+$0.50)" as ["Italian", "Ranch"]: the way add-on plugins write a
+	 * multiple choice into order item meta, less any price hint.
+	 *
+	 * @return array<int, string>
+	 */
+	public static function split_choices( string $value ): array {
+		$out = array();
+		foreach ( explode( ', ', $value ) as $part ) {
+			$part = trim( (string) preg_replace( '/\s*\([+-]?[^()]*\d[^()]*\)$/u', '', $part ) );
+			if ( $part !== '' ) {
+				$out[] = $part;
+			}
+		}
+		return $out;
 	}
 
 	/**
@@ -346,7 +478,26 @@ final class Streamline_Order_Push {
 		$order->save_meta_data();
 	}
 
+	/** A saved setting, or its default when the screen has never saved it. */
+	public static function setting( string $key, $default ) {
+		$saved = get_option( self::OPTION, array() );
+		return is_array( $saved ) && array_key_exists( $key, $saved ) ? $saved[ $key ] : $default;
+	}
+
+	/** Settings -> Send paid orders to the registers. On unless switched off. */
+	public static function enabled(): bool {
+		return (bool) self::setting( 'enabled', true );
+	}
+
+	/** Settings -> Install updates automatically. On unless switched off. */
+	public static function auto_update(): bool {
+		return (bool) self::setting( 'auto_update', true );
+	}
+
 	public static function queue( $order_id ): void {
+		if ( ! self::enabled() ) {
+			return;
+		}
 		self::$pending[ (int) $order_id ] = true;
 	}
 
@@ -452,6 +603,7 @@ final class Streamline_Order_Push {
 				'variation_id' => (int) $item->get_variation_id(),
 				'list_cents'   => (int) round( ( (float) $item->get_subtotal() + (float) $item->get_subtotal_tax() ) * 100 ),
 				'options'  => $options,
+				'choices'  => self::choices_of( $item ),
 			);
 		}
 		return array(
@@ -470,6 +622,42 @@ final class Streamline_Order_Push {
 			'lines'          => $lines,
 			'customer_note'  => (string) $order->get_customer_note(),
 		);
+	}
+
+	/**
+	 * The customer's choices on one order line, for its add-ons: Advanced Product Fields'
+	 * own record when it is there, otherwise the line's visible meta (any add-on plugin),
+	 * less the variation's attributes, which name the variant rather than an add-on.
+	 *
+	 * @return array<int, array{group:string, choices?:array<int, string>, text?:string}>
+	 */
+	private static function choices_of( $item ): array {
+		if ( ! $item instanceof WC_Order_Item_Product ) {
+			return array();
+		}
+		$wapf = $item->get_meta( '_wapf_meta' );
+		if ( is_array( $wapf ) && $wapf ) {
+			$product = $item->get_product();
+			$parent  = $product && $product->get_parent_id() ? wc_get_product( $product->get_parent_id() ) : $product;
+			return Streamline_Order_Payload::choices_from_wapf( $wapf, $parent ? Streamline_Menu::wapf_fields( $parent ) : array() );
+		}
+		$attributes = array();
+		$variation  = $item->get_variation_id() ? wc_get_product( $item->get_variation_id() ) : null;
+		if ( $variation instanceof WC_Product_Variation ) {
+			$attributes = array_keys( $variation->get_variation_attributes( false ) );
+		}
+		$out = array();
+		foreach ( $item->get_formatted_meta_data( '_', true ) as $meta ) {
+			if ( in_array( (string) $meta->key, $attributes, true ) ) {
+				continue;
+			}
+			$group = trim( wp_strip_all_tags( (string) $meta->display_key ) );
+			$value = trim( wp_strip_all_tags( html_entity_decode( (string) $meta->display_value ) ) );
+			if ( $group !== '' && $value !== '' ) {
+				$out[] = array( 'group' => $group, 'choices' => Streamline_Order_Payload::split_choices( $value ) );
+			}
+		}
+		return $out;
 	}
 
 	/**
@@ -512,230 +700,20 @@ final class Streamline_Order_Push {
 		if ( $idempotency_key !== null ) {
 			$headers['Idempotency-Key'] = $idempotency_key;
 		}
-		$response = wp_remote_request( self::api_base() . $path, array(
+		$args = array(
 			'method'  => $method,
 			'headers' => $headers,
-			'body'    => wp_json_encode( $body ),
 			'timeout' => 15,
-		) );
+		);
+		if ( $method !== 'GET' ) {
+			$args['body'] = wp_json_encode( $body );
+		}
+		$response = wp_remote_request( self::api_base() . $path, $args );
 		if ( is_wp_error( $response ) ) {
 			return array( 'status' => 0, 'body' => array( 'message' => $response->get_error_message() ) );
 		}
 		$decoded = json_decode( (string) wp_remote_retrieve_body( $response ), true );
 		return array( 'status' => (int) wp_remote_retrieve_response_code( $response ), 'body' => is_array( $decoded ) ? $decoded : array() );
-	}
-}
-
-/**
- * WooCommerce -> Streamline: where the store's secret key is entered, and a check that
- * prices one product through Streamline without saving anything.
- */
-final class Streamline_Order_Push_Admin {
-
-	const PAGE   = 'streamline-woocommerce';
-	const NOTICE = 'streamline_order_push_notice';
-
-	public static function register(): void {
-		add_action( 'admin_menu', array( self::class, 'menu' ), 60 );
-		add_action( 'admin_post_streamline_order_push_save', array( self::class, 'save' ) );
-		add_action( 'admin_post_streamline_order_push_test', array( self::class, 'test' ) );
-		add_action( 'admin_post_streamline_order_push_check', array( self::class, 'check' ) );
-	}
-
-	public static function menu(): void {
-		add_submenu_page( 'woocommerce', 'Streamline', 'Streamline', 'manage_woocommerce', self::PAGE, array( self::class, 'page' ) );
-	}
-
-	public static function page(): void {
-		if ( ! current_user_can( 'manage_woocommerce' ) ) {
-			return;
-		}
-		$secret     = Streamline_Order_Push::secret();
-		$from_file  = defined( 'STREAMLINE_SECRET_KEY' ) && STREAMLINE_SECRET_KEY !== '';
-		$base       = Streamline_Order_Push::api_base();
-		$base_fixed = defined( 'STREAMLINE_API_BASE' ) && STREAMLINE_API_BASE !== '';
-		$notice     = get_transient( self::NOTICE . '_' . get_current_user_id() );
-		delete_transient( self::NOTICE . '_' . get_current_user_id() );
-		echo '<div class="wrap"><h1>Streamline</h1>';
-		echo '<p>Each paid order is sent to the Streamline register as a paid pickup order, with the website order number and every option in its notes.</p>';
-		if ( is_array( $notice ) ) {
-			printf( '<div class="notice notice-%s"><p>%s</p></div>', esc_attr( $notice['type'] ), esc_html( $notice['text'] ) );
-		}
-		echo '<form method="post" action="' . esc_url( admin_url( 'admin-post.php' ) ) . '">';
-		wp_nonce_field( 'streamline_order_push_save' );
-		echo '<input type="hidden" name="action" value="streamline_order_push_save">';
-		echo '<table class="form-table" role="presentation">';
-		echo '<tr><th scope="row"><label for="sl-base">API address</label></th><td>';
-		printf( '<input id="sl-base" name="api_base" type="url" class="regular-text code" value="%s" %s>', esc_attr( $base ), $base_fixed ? 'disabled' : '' );
-		echo $base_fixed ? '<p class="description">Set in wp-config.php.</p>' : '<p class="description">Shown above the key in Streamline: Online Center &rarr; Website &amp; API &rarr; Server API.</p>';
-		echo '</td></tr>';
-		echo '<tr><th scope="row"><label for="sl-secret">Secret key</label></th><td>';
-		if ( $from_file ) {
-			printf( '<code>%s</code><p class="description">Set in wp-config.php.</p>', esc_html( Streamline_Order_Push::masked( $secret ) ) );
-		} else {
-			printf( '<input id="sl-secret" name="secret" type="password" class="regular-text code" autocomplete="off" placeholder="%s" value="">', esc_attr( $secret !== '' ? Streamline_Order_Push::masked( $secret ) . ' (saved; leave empty to keep)' : 'sk_...' ) );
-			echo '<p class="description">Paste the key once. It is never shown again here, only its first and last characters.</p>';
-		}
-		echo '</td></tr>';
-		$saved_opt = get_option( Streamline_Order_Push::OPTION, array() );
-		$map_text  = is_array( $saved_opt ) ? (string) ( $saved_opt['map_text'] ?? '' ) : '';
-		echo '<tr><th scope="row"><label for="sl-map">Website items &rarr; register items</label></th><td>';
-		printf( '<textarea id="sl-map" name="map_text" rows="14" class="large-text code" placeholder="1234 = 56789   # Website item -> register item">%s</textarea>', esc_textarea( $map_text ) );
-		echo '<p class="description">One per line: the website product (or variation) id, <code>=</code>, and the Streamline item id. A website item not listed goes in as its copy in the Website category.</p>';
-		echo '</td></tr></table>';
-		submit_button( 'Save' );
-		echo '</form>';
-
-		echo '<h2>Check the connection</h2><p>Prices one product through Streamline, the way an order would be. Nothing is saved and nothing reaches the registers.</p>';
-		echo '<form method="post" action="' . esc_url( admin_url( 'admin-post.php' ) ) . '">';
-		wp_nonce_field( 'streamline_order_push_test' );
-		echo '<input type="hidden" name="action" value="streamline_order_push_test">';
-		submit_button( 'Price one product', 'secondary', 'submit', false, $secret === '' ? array( 'disabled' => 'disabled' ) : array() );
-		echo '</form>';
-
-		echo '<h2>Check the mapped items</h2><p>Prices each mapped item through Streamline, one and two at a time, and compares it with the website price. Nothing is saved.</p>';
-		echo '<form method="post" action="' . esc_url( admin_url( 'admin-post.php' ) ) . '">';
-		wp_nonce_field( 'streamline_order_push_check' );
-		echo '<input type="hidden" name="action" value="streamline_order_push_check">';
-		submit_button( 'Check mapped items', 'secondary', 'submit', false, ( $secret === '' || ! Streamline_Order_Push::item_map() ) ? array( 'disabled' => 'disabled' ) : array() );
-		echo '</form>';
-		$checked = get_transient( self::NOTICE . '_check_' . get_current_user_id() );
-		delete_transient( self::NOTICE . '_check_' . get_current_user_id() );
-		if ( is_array( $checked ) ) {
-			echo '<table class="widefat striped" style="max-width:900px;margin-top:8px"><thead><tr><th>Website item</th><th>Website</th><th>Register item</th><th>Streamline</th><th></th></tr></thead><tbody>';
-			foreach ( $checked as $row ) {
-				printf( '<tr><td>%s <small>#%d</small></td><td>%s</td><td>%s <small>#%d</small></td><td>%s</td><td>%s</td></tr>', esc_html( $row['website_name'] ), (int) $row['website_id'], esc_html( $row['website_price'] ), esc_html( $row['streamline_name'] ), (int) $row['variant_id'], esc_html( $row['streamline_price'] ), esc_html( $row['verdict'] ) );
-			}
-			echo '</tbody></table>';
-		}
-
-		$recent = wc_get_orders( array( 'limit' => 10, 'orderby' => 'date', 'order' => 'DESC', 'status' => array( 'processing', 'completed', 'on-hold' ) ) );
-		if ( $recent ) {
-			echo '<h2>Recent paid orders</h2><table class="widefat striped" style="max-width:720px"><thead><tr><th>Order</th><th>Total</th><th>Streamline</th></tr></thead><tbody>';
-			foreach ( $recent as $order ) {
-				$ticket = (string) $order->get_meta( Streamline_Order_Push::META_TICKET );
-				$tries  = (int) $order->get_meta( Streamline_Order_Push::META_ATTEMPTS );
-				printf(
-					'<tr><td><a href="%s">#%s</a></td><td>%s</td><td>%s</td></tr>',
-					esc_url( $order->get_edit_order_url() ),
-					esc_html( (string) $order->get_order_number() ),
-					wp_kses_post( wc_price( $order->get_total() ) ),
-					esc_html( $ticket !== '' ? 'Ticket ' . $ticket : ( $tries > 0 ? 'Not in yet (' . $tries . ' tries, see order notes)' : 'Not sent' ) )
-				);
-			}
-			echo '</tbody></table>';
-		}
-		echo '</div>';
-	}
-
-	public static function save(): void {
-		if ( ! current_user_can( 'manage_woocommerce' ) ) {
-			wp_die( 'Not allowed.' );
-		}
-		check_admin_referer( 'streamline_order_push_save' );
-		$saved  = get_option( Streamline_Order_Push::OPTION, array() );
-		$saved  = is_array( $saved ) ? $saved : array();
-		$base   = isset( $_POST['api_base'] ) ? esc_url_raw( trim( wp_unslash( (string) $_POST['api_base'] ) ) ) : '';
-		$secret = isset( $_POST['secret'] ) ? trim( wp_unslash( (string) $_POST['secret'] ) ) : '';
-		if ( $base !== '' ) {
-			if ( strpos( $base, 'https://' ) !== 0 ) {
-				self::flash( 'error', 'The API address must start with https://.' );
-				self::back();
-			}
-			$saved['api_base'] = $base;
-		}
-		if ( $secret !== '' ) {
-			if ( ! preg_match( '/^sk_[A-Za-z0-9_\-]{16,}$/', $secret ) ) {
-				self::flash( 'error', 'That does not look like a Streamline secret key (it starts with sk_). Nothing was changed.' );
-				self::back();
-			}
-			$saved['secret'] = $secret;
-		}
-		$parsed            = Streamline_Order_Payload::parse_map( isset( $_POST['map_text'] ) ? wp_unslash( (string) $_POST['map_text'] ) : '' );
-		$saved['map_text'] = isset( $_POST['map_text'] ) ? sanitize_textarea_field( wp_unslash( (string) $_POST['map_text'] ) ) : '';
-		$saved['map']      = $parsed['map'];
-		update_option( Streamline_Order_Push::OPTION, $saved, false );
-		if ( $parsed['bad'] ) {
-			self::flash( 'warning', 'Saved, but these mapping lines were not understood and are ignored: ' . implode( ' | ', $parsed['bad'] ) );
-			self::back();
-		}
-		self::flash( 'success', 'Saved. ' . count( $parsed['map'] ) . ' website items map to register items.' );
-		self::back();
-	}
-
-	public static function test(): void {
-		if ( ! current_user_can( 'manage_woocommerce' ) ) {
-			wp_die( 'Not allowed.' );
-		}
-		check_admin_referer( 'streamline_order_push_test' );
-		$products = wc_get_products( array( 'status' => 'publish', 'type' => array( 'simple' ), 'limit' => 1, 'orderby' => 'date', 'order' => 'DESC' ) );
-		if ( ! $products ) {
-			self::flash( 'error', 'No published product to price.' );
-			self::back();
-		}
-		$product = $products[0];
-		$sku     = Streamline_Order_Payload::sku_for( (int) $product->get_id(), 0 );
-		$result  = Streamline_Order_Push::call( 'POST', '/quote', array( 'order_type' => 'pickup', 'items' => array( array( 'sku' => $sku, 'quantity' => 1 ) ) ) );
-		$website = (int) round( (float) $product->get_price() * 100 );
-		if ( $result['status'] === 200 ) {
-			$total = (int) ( $result['body']['data']['total_cents'] ?? 0 );
-			$text  = sprintf( 'Connected. %s (%s): website $%s, Streamline $%s.', $product->get_name(), $sku, number_format( $website / 100, 2 ), number_format( $total / 100, 2 ) );
-			self::flash( $total === $website ? 'success' : 'warning', $total === $website ? $text . ' They match.' : $text . ' They differ: fix the price on one side.' );
-		} else {
-			$code = (string) ( $result['body']['error'] ?? '' );
-			$why  = (string) ( $result['body']['message'] ?? '' );
-			self::flash( 'error', trim( 'Streamline answered ' . $result['status'] . ' ' . $code . '. ' . $why ) );
-		}
-		self::back();
-	}
-
-	public static function check(): void {
-		if ( ! current_user_can( 'manage_woocommerce' ) ) {
-			wp_die( 'Not allowed.' );
-		}
-		check_admin_referer( 'streamline_order_push_check' );
-		$rows = array();
-		foreach ( Streamline_Order_Push::item_map() as $website_id => $variant_id ) {
-			$product = wc_get_product( $website_id );
-			$website = $product ? (int) round( (float) $product->get_price() * 100 ) : null;
-			$result  = Streamline_Order_Push::call( 'POST', '/quote', array( 'order_type' => 'pickup', 'items' => array( array( 'variant_id' => $variant_id, 'quantity' => 1 ) ) ) );
-			$data    = $result['body']['data'] ?? array();
-			$total   = $result['status'] === 200 ? (int) ( $data['total_cents'] ?? 0 ) : null;
-			$line    = is_array( $data['lines'][0] ?? null ) ? $data['lines'][0] : array();
-			if ( $total === null ) {
-				$verdict = 'Error: ' . trim( $result['status'] . ' ' . ( $result['body']['error'] ?? '' ) );
-			} elseif ( $website === null ) {
-				$verdict = 'No such website item';
-			} elseif ( $total === $website ) {
-				$double  = Streamline_Order_Push::call( 'POST', '/quote', array( 'order_type' => 'pickup', 'items' => array( array( 'variant_id' => $variant_id, 'quantity' => 2 ) ) ) );
-				$twice   = $double['status'] === 200 ? (int) ( $double['body']['data']['total_cents'] ?? 0 ) : null;
-				$verdict = $twice === null || $twice === 2 * $website
-					? 'Match'
-					: 'Match (when bought 2 or more, goes in as its Website copy so the total is exact)';
-			} else {
-				$verdict = sprintf( 'Differs by $%s', number_format( abs( $total - $website ) / 100, 2 ) );
-			}
-			$rows[] = array(
-				'website_id'       => (int) $website_id,
-				'website_name'     => $product ? $product->get_name() : '',
-				'website_price'    => $website === null ? '' : '$' . number_format( $website / 100, 2 ),
-				'variant_id'       => (int) $variant_id,
-				'streamline_name'  => (string) ( $line['name'] ?? $line['product_name'] ?? '' ),
-				'streamline_price' => $total === null ? '' : '$' . number_format( $total / 100, 2 ),
-				'verdict'          => $verdict,
-			);
-		}
-		set_transient( self::NOTICE . '_check_' . get_current_user_id(), $rows, 120 );
-		self::back();
-	}
-
-	private static function flash( string $type, string $text ): void {
-		set_transient( self::NOTICE . '_' . get_current_user_id(), array( 'type' => $type, 'text' => $text ), 60 );
-	}
-
-	private static function back(): void {
-		wp_safe_redirect( admin_url( 'admin.php?page=' . self::PAGE ) );
-		exit;
 	}
 }
 
@@ -757,6 +735,22 @@ final class Streamline_Woo_Updater {
 		add_filter( 'update_plugins_github.com', array( self::class, 'check' ), 10, 3 );
 		add_filter( 'plugins_api', array( self::class, 'details' ), 10, 3 );
 		add_action( 'upgrader_process_complete', array( self::class, 'forget' ), 10, 0 );
+		add_filter( 'auto_update_plugin', array( self::class, 'auto_update' ), 20, 2 );
+	}
+
+	/**
+	 * WordPress installs this plugin's updates unattended while Settings -> Install updates
+	 * automatically is on. Other plugins are left to their own setting.
+	 *
+	 * @param bool|null $update
+	 * @param object    $item
+	 * @return bool|null
+	 */
+	public static function auto_update( $update, $item ) {
+		if ( ! is_object( $item ) || ( $item->plugin ?? '' ) !== plugin_basename( __FILE__ ) ) {
+			return $update;
+		}
+		return Streamline_Order_Push::auto_update();
 	}
 
 	/** Where the latest release's update.json is published. */
@@ -861,6 +855,11 @@ final class Streamline_Woo_Updater {
 	}
 }
 
+require_once __DIR__ . '/includes/class-streamline-menu.php';
+if ( function_exists( 'add_action' ) ) {
+	require_once __DIR__ . '/includes/class-streamline-admin.php';
+}
+
 if ( function_exists( 'add_action' ) ) {
 	// Works with WooCommerce's order tables (HPOS): every order read and write goes through WC_Order.
 	add_action(
@@ -873,7 +872,7 @@ if ( function_exists( 'add_action' ) ) {
 	);
 	Streamline_Order_Push::register();
 	Streamline_Woo_Updater::register();
-	if ( is_admin() ) {
-		Streamline_Order_Push_Admin::register();
-	}
+	// Always: the screen's REST routes are served outside wp-admin; its menu and
+	// assets hooks only ever fire inside it.
+	Streamline_Admin::register();
 }

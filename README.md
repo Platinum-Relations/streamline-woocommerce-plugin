@@ -40,7 +40,9 @@ go to **Website & API → Server API**.
 
 - If you see the **Streamline POS for WooCommerce** panel, click **Make a key for it**.
 - Otherwise, click **Make a secret key** and tick **Read orders**, **Place orders** and
-  **Record payments**.
+  **Record payments**. If your Streamline lists them, also tick **Read the catalog** (so the
+  plugin can find your register items by name) and **Add option groups to items** (so it can
+  set up add-ons for you, only when you click to).
 
 Copy the key. **It is shown only once.** If you lose it, make a new one and revoke the old one.
 
@@ -54,25 +56,28 @@ In WordPress, go to **Plugins → Add New → Upload Plugin**, choose the zip, c
 
 ### 3. Paste the key
 
-Go to **WooCommerce → Streamline**, paste the key into **Secret key**, and click **Save**.
-Leave **API address** as it is unless your Streamline contact gives you a different one.
+Go to **WooCommerce → Streamline** (or click **Open** under the plugin on the **Plugins**
+screen). Until a key is added, the screen says so and points you to it: click **Add the
+key**, paste it into **Secret key**, and click **Save the key**.
 
-<img src="docs/images/settings.png" alt="The WooCommerce → Streamline settings screen: API address, Secret key, the item mapping box, and the check buttons" width="760">
+<img src="docs/images/connect.png" alt="The Streamline screen in WordPress before a key is added: Not connected yet, with Connect this website to Streamline and an Add the key link" width="760">
 
 ### 4. Check it works
 
-Click **Price one product**. The plugin asks Streamline to price one of your products the
-way an order would be priced. Nothing is saved and nothing reaches the registers. You
-should see:
+The band at the top turns green and says **Sending orders to the registers**. **Overview**
+shows who the key belongs to, how many website items are matched, and each recent paid
+order with its register ticket:
 
-<img src="docs/images/connected.png" alt="Connected. Regular Salad (WEB-1321): website $15.00, Streamline $15.00. They match." width="760">
+<img src="docs/images/overview.png" alt="Overview: Connected to Streamline, 4 of 25 website items matched, version 0.5.0, and recent paid orders with their register ticket numbers" width="760">
 
-### 5. Turn on automatic updates
+### 5. Match your items (optional)
 
-On the **Plugins** screen, click **Enable auto-updates** next to Streamline POS for
-WooCommerce. New versions then install on their own. See [Updates](#updates).
+Open **Items** to match website products to the items staff ring at the counter. See
+[Matching items](#matching-website-items-to-register-items). Anything you don't match still
+goes in, as a Website item at the website's price.
 
-You're done. The next paid order goes to the registers.
+You're done. The next paid order goes to the registers. New versions install on their own;
+see [Updates](#updates).
 
 ## What happens to an order
 
@@ -107,25 +112,41 @@ Each website product can arrive at the register as **the register's own item**: 
 item staff ring at the counter. Sales by item and by category then count website and
 counter sales together.
 
-On **WooCommerce → Streamline**, list one match per line: the website product (or
-variation) id, `=`, and the Streamline item id. Anything after `#` is a note for people.
+**WooCommerce → Streamline → Items** lists your website menu: every product and variation,
+with its price and the choices customers make. Next to each is the register item it goes
+in as.
 
-```
-1675 = 52470   # Dessert Bar -> To Go Dessert Bar
-1433 = 50192   # Cheese Quesadilla -> Quesadilla
-```
+<img src="docs/images/items.png" alt="Items: website products with their prices and choice groups, each joined by an arc to its register item, with Ready or Not matched" width="760">
 
-- **Website id:** in **Products**, hover over a product. Its id shows under the name.
-- **Streamline item id:** your Streamline contact can send the list. A picker that shows
-  your register items by name, so you never type a number, is coming in the next version.
+- **Ready**: matched, and Streamline prices it the same as the website.
+- **Needs a look**: matched, but the price differs or the register item isn't sold online.
+- **Not matched**: goes in as a Website item at the website's price.
 
-Click **Check mapped items** to compare each one's Streamline price with the website price:
+Click a product to match it. Search your register items by name and pick the item and its
+variant. (If your Streamline can't search yet, type the item number from the item's page
+in Streamline and click **Find**.) The drawer prices it at one, two and three, the way an
+order would be, and shows how it will look in Online Orders. Click **Save match**.
 
-<img src="docs/images/check-mapped.png" alt="Check mapped items: each website item, its website price, the register item and its Streamline price, with Match" width="760">
+**Sell it as a Website item instead** removes a match.
 
 A website item you haven't matched still goes in. It arrives as its copy in your store's
 **Website** category in Streamline (SKU `WEB-<website id>`), so no order is ever refused
 for a missing match.
+
+### Choices become add-ons
+
+The choices customers make on the website go onto the register line as add-ons, under the
+item: dressings, toppings, sides, a typed note. The plugin reads them from **Advanced Product
+Fields** for WooCommerce, and from the order line's details for other add-on plugins.
+
+<img src="docs/images/match-choices.png" alt="The match drawer for Regular Salad: its choice groups (Dressing, Cheese, Salads, Cold meats, Beans, Veggies, Sprinkle add ons), each with its choices" width="760">
+
+- Choices go by name. Where the register item has an add-on group with the same name, the
+  choices land on the line. Every choice also travels in the order's notes.
+- If the register item is missing a group or a choice, the drawer shows which ones. Click
+  **Add to** *item* and the plugin creates them in Streamline, named exactly as on the
+  website. Nothing is created until you click, and prices are never changed.
+- A choice the register doesn't have never stops an order. It goes in the notes.
 
 ## Prices and tax
 
@@ -136,20 +157,26 @@ Every order is recorded in Streamline for exactly what the customer was charged.
   bought two or three at a time ($7.01 for two $3.50 items). When a matched line doesn't
   price to the cent, that line goes in as its **Website copy** instead. Its price already
   includes tax, so it multiplies exactly.
-- **Check mapped items** prices one and two of each item and tells you which items do
-  this. To keep such an item on the register's own item at every quantity, price it in
-  Streamline with tax included.
+- The **Price check** in each item's drawer prices one, two and three and marks any
+  quantity that differs. To keep such an item on the register's own item at every
+  quantity, price it in Streamline with tax included.
 - Website coupons and fees aren't copied to Streamline. When the website's total differs
   for that reason, the register order's notes show both amounts.
 
 ## Updates
 
-New versions show on the **Plugins** screen like any other plugin update.
+New versions install on their own. On the Streamline screen, **Settings → Install updates
+automatically** is on when you install the plugin; switch it off to install updates yourself. WordPress then
+installs each new version within about 12 hours, and keeps your settings.
+
+Some hosts (Hostinger, for example) manage plugin updates themselves and may hide
+WordPress's own auto-update switch. The plugin's setting still asks WordPress for automatic
+updates; the host has the last word.
+
+New versions also show on the **Plugins** screen like any other plugin update:
 
 <img src="docs/images/plugins-screen.png" alt="Plugins screen: Streamline POS for WooCommerce with Disable auto-updates, Automatic update scheduled, and There is a new version available" width="760">
 
-- **Enable auto-updates** lets WordPress install each new version on its own, usually
-  within a day of the release.
 - **update now** installs it straight away. Your settings are kept.
 - **View details** links to what changed. Every version is listed under
   [Releases](https://github.com/Platinum-Relations/streamline-woocommerce-plugin/releases).
@@ -182,8 +209,8 @@ emails, if you are unsure.
 
 For each paid order, and nothing else:
 
-- the website order number, the items and quantities, each item's chosen options, and the
-  customer's note;
+- the website order number, the items and quantities, each item's chosen options (as
+  add-ons on the line, and in the notes), and the customer's note;
 - the customer's name, email and phone, which go on the register order;
 - the payment: amount, gateway name, authorization code and transaction id, and the card
   brand and last 4 digits when the gateway reports them.
@@ -199,8 +226,10 @@ haven't placed a paid order.
 - **Only https.** The plugin talks only to the API address on its settings screen, and
   that address must start with `https://`.
 - **Narrow permissions.** The key can only price items, place orders, record their
-  payments and read orders back by ticket number, for your store alone. It can't list your
-  catalog, change prices, issue refunds or see other stores.
+  payments and read orders back by ticket number, for your store alone. It can't change
+  prices, issue refunds or see other stores. With **Read the catalog** it can also list the
+  items your store sells online; with **Add option groups to items** it can add add-on
+  groups and choices to an item, and nothing else.
 - **Revoke any time.** In Streamline, open **Website & API → Server API** and click
   **Revoke**. The website is refused from its next request.
 
@@ -251,6 +280,10 @@ back office for the snippet.
 **Does it work with my payment gateway?** Yes. It acts when WooCommerce marks an order
 paid, whatever the gateway. For Authorize.net it also records the card brand and last 4.
 
+**Do I have to match every product?** No. An unmatched product goes in as a Website item
+at the website's price. Matching puts it on the register's own item, so item and category
+sales count website and counter sales together.
+
 **Will the register beep or pop up?** No. Web orders appear in **Online Orders** and never
 interrupt a sale.
 
@@ -268,7 +301,7 @@ data. Every key and id shown here is an example.
 ## Development
 
 ```sh
-php tests/run.php   # tests for building requests, the item mapping and release manifests
+php tests/run.php   # tests for building requests, matching, add-ons and release manifests
 bin/build           # builds dist/ exactly as a release does
 ```
 

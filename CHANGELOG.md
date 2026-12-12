@@ -1,5 +1,26 @@
 # Changelog
 
+## 0.5.0
+
+- **A new WooCommerce → Streamline screen.** Overview shows the connection, setup and each
+  recent paid order with its register ticket. Items lists the website menu with photos,
+  prices and choices, next to the register item each goes in as. Settings and Help sit
+  beside them. The item mapping box is gone: matches made in it carry over.
+- **Match by clicking.** Click a product, search your register items by name (or type an
+  item number), pick the variant, check the price at one to three, see how it will look in
+  Online Orders, and save.
+- **Choices become add-ons.** Each line carries the customer's choices as add-on groups
+  (from Advanced Product Fields, or the line's details for other add-on plugins), so they
+  land under the item on the register. They still travel in the order's notes too, and an
+  unknown choice never stops an order.
+- **Add-on groups on request.** When a register item is missing a website group or
+  choice, **Add to** *item* creates it in Streamline, named as on the website.
+- **Updates install automatically**, on by default, with a switch in Settings.
+- **Send paid orders to the registers** can be switched off to pause sending.
+- Searching register items and creating add-on groups need a Streamline update and two
+  optional key permissions, **Read the catalog** and **Add option groups to items**. Until
+  then the screen matches by item number and orders go in exactly as before.
+
 ## 0.4.2
 
 - Every order is recorded in Streamline for exactly what the customer was charged. A
