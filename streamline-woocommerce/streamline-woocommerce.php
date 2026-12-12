@@ -79,7 +79,10 @@ final class Streamline_Order_Payload {
 	const NOTICE_TITLE_LIMIT  = 120;
 	const NOTICE_TEXT_LIMIT   = 500;
 	const MAX_DOLLARS         = 999;
-	/** Streamline's limits on one line's add-ons; the instructions list anything beyond them. */
+	/**
+	 * Streamline's limits on one line's add-ons, unless GET /account publishes others; the
+	 * instructions list anything beyond them.
+	 */
 	const MAX_MODIFIER_GROUPS = 30;
 	const MAX_GROUP_CHOICES   = 50;
 	const GROUP_NAME_LIMIT    = 100;
@@ -120,9 +123,10 @@ final class Streamline_Order_Payload {
 	 *
 	 * @param array<int, array{quantity:int, sku:string, product_id?:int, variation_id?:int, choices?:array}> $lines
 	 * @param array<int, int> $map website product or variation id => Streamline variant id
+	 * @param array<string, int> $limits published_limits()
 	 * @return array<int, array{quantity:int, sku?:string, variant_id?:int, modifiers?:array}>
 	 */
-	public static function items_for_lines( array $lines, array $map = array() ): array {
+	public static function items_for_lines( array $lines, array $map = array(), array $limits = array() ): array {
 		$items = array();
 		foreach ( $lines as $line ) {
 			$quantity   = max( 1, (int) $line['quantity'] );
@@ -130,7 +134,7 @@ final class Streamline_Order_Payload {
 			$item       = isset( $map[ $website_id ] )
 				? array( 'variant_id' => (int) $map[ $website_id ], 'quantity' => $quantity )
 				: array( 'sku' => $line['sku'], 'quantity' => $quantity );
-			$modifiers  = self::modifiers( (array) ( $line['choices'] ?? array() ) );
+			$modifiers  = self::modifiers( (array) ( $line['choices'] ?? array() ), $limits );
 			if ( $modifiers ) {
 				$item['modifiers'] = $modifiers;
 			}
@@ -199,12 +203,15 @@ final class Streamline_Order_Payload {
 	 * choice never stops an order.
 	 *
 	 * @param array<int, array{group?:string, choices?:array<int, string>, text?:string}> $choices
+	 * @param array<string, int> $limits published_limits()
 	 * @return array<int, array{group:string, choices?:array<int, string>, text?:string}>
 	 */
-	public static function modifiers( array $choices ): array {
-		$out = array();
+	public static function modifiers( array $choices, array $limits = array() ): array {
+		$max_groups  = (int) ( $limits['modifier_groups_per_line'] ?? self::MAX_MODIFIER_GROUPS );
+		$max_choices = (int) ( $limits['choices_per_group'] ?? self::MAX_GROUP_CHOICES );
+		$out         = array();
 		foreach ( $choices as $choice ) {
-			if ( count( $out ) >= self::MAX_MODIFIER_GROUPS ) {
+			if ( count( $out ) >= $max_groups ) {
 				break;
 			}
 			$group = trim( (string) ( $choice['group'] ?? '' ) );
@@ -226,7 +233,7 @@ final class Streamline_Order_Payload {
 				}
 			}
 			if ( $picked ) {
-				$out[] = array( 'group' => self::cut( $group, self::GROUP_NAME_LIMIT, '' ), 'choices' => array_slice( $picked, 0, self::MAX_GROUP_CHOICES ) );
+				$out[] = array( 'group' => self::cut( $group, self::GROUP_NAME_LIMIT, '' ), 'choices' => array_slice( $picked, 0, $max_choices ) );
 			}
 		}
 		return $out;
@@ -598,14 +605,23 @@ final class Streamline_Order_Payload {
 	}
 
 	/**
-	 * The instructions limit in a GET /account answer, never below the 1,000 every
-	 * Streamline takes.
+	 * The order limits in a GET /account answer, each one this plugin's own where the
+	 * answer has none (a Streamline before its update, or one that could not be asked).
+	 * Special instructions never go below the 1,000 every Streamline takes.
 	 *
 	 * @param array<string, mixed> $account
+	 * @return array{special_instructions:int, modifier_groups_per_line:int, choices_per_group:int}
 	 */
-	public static function published_limit( array $account ): int {
-		$published = $account['data']['limits']['special_instructions'] ?? null;
-		return is_int( $published ) && $published > self::INSTRUCTIONS_LIMIT ? $published : self::INSTRUCTIONS_LIMIT;
+	public static function published_limits( array $account ): array {
+		$published = is_array( $account['data']['limits'] ?? null ) ? $account['data']['limits'] : array();
+		$pick      = static function ( string $key, int $fallback ) use ( $published ): int {
+			return isset( $published[ $key ] ) && is_int( $published[ $key ] ) && $published[ $key ] > 0 ? $published[ $key ] : $fallback;
+		};
+		return array(
+			'special_instructions'     => max( self::INSTRUCTIONS_LIMIT, $pick( 'special_instructions', self::INSTRUCTIONS_LIMIT ) ),
+			'modifier_groups_per_line' => $pick( 'modifier_groups_per_line', self::MAX_MODIFIER_GROUPS ),
+			'choices_per_group'        => $pick( 'choices_per_group', self::MAX_GROUP_CHOICES ),
+		);
 	}
 
 	/** One key per website order, identical on every retry, so Streamline never takes it twice. */
@@ -769,8 +785,9 @@ final class Streamline_Order_Push {
 		$order->update_meta_data( self::META_ATTEMPTS, $attempt );
 		$order->save_meta_data();
 
-		$plain = self::describe( $order );
-		$items = Streamline_Order_Payload::items_for_lines( $plain['lines'], self::item_map() );
+		$plain  = self::describe( $order );
+		$limits = self::limits();
+		$items  = Streamline_Order_Payload::items_for_lines( $plain['lines'], self::item_map(), $limits );
 		$items = Streamline_Order_Payload::exact_items( $plain['lines'], $items, self::quote_each_mapped( $items ) );
 		$quote = self::call( 'POST', '/quote', array( 'order_type' => 'pickup', 'items' => $items ) );
 
@@ -790,7 +807,7 @@ final class Streamline_Order_Push {
 		}
 		$total = (int) ( $quote['body']['data']['total_cents'] ?? 0 );
 
-		$body   = Streamline_Order_Payload::order_body( $plain, $items, $total, self::instructions_limit() );
+		$body   = Streamline_Order_Payload::order_body( $plain, $items, $total, $limits['special_instructions'] );
 		$key    = Streamline_Order_Payload::idempotency_key( wp_parse_url( home_url(), PHP_URL_HOST ), (string) $order->get_id() );
 		$result = self::call( 'POST', '/orders', $body, $key );
 		if ( $result['status'] !== 201 && $result['status'] !== 200 ) {
@@ -806,13 +823,16 @@ final class Streamline_Order_Push {
 	}
 
 	/**
-	 * How many characters of special instructions this Streamline takes: what GET
-	 * /account publishes, or 1,000, which every Streamline takes, when it publishes none
-	 * or cannot be asked. Asked on every order, so a Streamline update counts at once.
+	 * This Streamline's order limits (special instructions, add-on groups per line,
+	 * choices per group): what GET /account publishes, or the ones every Streamline takes
+	 * when it publishes none or cannot be asked. Asked on every order, so a Streamline
+	 * update counts at once.
+	 *
+	 * @return array{special_instructions:int, modifier_groups_per_line:int, choices_per_group:int}
 	 */
-	public static function instructions_limit(): int {
+	public static function limits(): array {
 		$account = self::call( 'GET', '/account', array() );
-		return Streamline_Order_Payload::published_limit( $account['status'] === 200 ? $account['body'] : array() );
+		return Streamline_Order_Payload::published_limits( $account['status'] === 200 ? $account['body'] : array() );
 	}
 
 	/**

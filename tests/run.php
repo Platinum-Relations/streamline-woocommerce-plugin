@@ -247,10 +247,14 @@ check( 'the last line says where to read every choice', substr( $text, -strlen( 
 check( 'a small item is shown whole, not cut short for the salads before it', strpos( $text, "1x Soup of the day\n   Size: Bowl\n   Bread: Sourdough" ) !== false, $text );
 
 // A Streamline that publishes 10,000 characters gets every choice, in full.
-same( 'the published instructions limit is used', 10000, Streamline_Order_Payload::published_limit( array( 'data' => array( 'limits' => array( 'special_instructions' => 10000 ) ) ) ) );
-same( 'a Streamline that publishes no limit gets 1,000', 1000, Streamline_Order_Payload::published_limit( array() ) );
-same( 'a published limit below 1,000 is not used', 1000, Streamline_Order_Payload::published_limit( array( 'data' => array( 'limits' => array( 'special_instructions' => 400 ) ) ) ) );
-same( 'a published limit that is not a number is not used', 1000, Streamline_Order_Payload::published_limit( array( 'data' => array( 'limits' => array( 'special_instructions' => '99999' ) ) ) ) );
+$published = array( 'data' => array( 'limits' => array( 'special_instructions' => 10000, 'modifier_groups_per_line' => 30, 'choices_per_group' => 100 ) ) );
+same( 'the published limits are used', array( 'special_instructions' => 10000, 'modifier_groups_per_line' => 30, 'choices_per_group' => 100 ), Streamline_Order_Payload::published_limits( $published ) );
+same( 'a Streamline that publishes no limits gets the ones every Streamline takes', array( 'special_instructions' => 1000, 'modifier_groups_per_line' => 30, 'choices_per_group' => 50 ), Streamline_Order_Payload::published_limits( array() ) );
+same( 'instructions never go below 1,000', 1000, Streamline_Order_Payload::published_limits( array( 'data' => array( 'limits' => array( 'special_instructions' => 400 ) ) ) )['special_instructions'] );
+same( 'a published limit that is not a number is not used', 1000, Streamline_Order_Payload::published_limits( array( 'data' => array( 'limits' => array( 'special_instructions' => '99999' ) ) ) )['special_instructions'] );
+$sixty = array( array( 'group' => 'Veggies', 'choices' => array_map( static function ( $i ) { return 'Veg ' . $i; }, range( 1, 60 ) ) ) );
+same( 'a group sends 50 choices to a Streamline that publishes nothing', 50, count( Streamline_Order_Payload::modifiers( $sixty )[0]['choices'] ) );
+same( 'a group sends every choice a Streamline publishes room for', 60, count( Streamline_Order_Payload::modifiers( $sixty, Streamline_Order_Payload::published_limits( $published ) )[0]['choices'] ) );
 $roomy = Streamline_Order_Payload::instructions( $busy, 4500, 10000 );
 $listed = 0;
 foreach ( explode( "\n", $roomy ) as $row ) {
