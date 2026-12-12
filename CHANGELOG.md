@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.4.1
+
+- Web orders no longer put any notice on the registers, so a register is never interrupted
+  mid-sale. Orders appear in the registers' Online Orders list. An order that cannot go in
+  gets a note on the website order saying to ring it in.
+- The key no longer needs **Send notices**.
+
 ## 0.4.0
 
 First public release.

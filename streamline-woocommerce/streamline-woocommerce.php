@@ -2,8 +2,8 @@
 /**
  * Plugin Name: Streamline POS for WooCommerce
  * Plugin URI: https://github.com/Platinum-Relations/streamline-woocommerce-plugin
- * Description: Sends each paid WooCommerce order to the store's Streamline POS registers as a paid pickup order, with every option the customer picked, and puts a notice on the registers.
- * Version: 0.4.0
+ * Description: Sends each paid WooCommerce order to the store's Streamline POS registers as a paid pickup order, with every option the customer picked. It appears in the registers' Online Orders list.
+ * Version: 0.4.1
  * Requires at least: 6.0
  * Requires PHP: 7.4
  * Requires Plugins: woocommerce
@@ -213,40 +213,6 @@ final class Streamline_Order_Payload {
 		);
 	}
 
-	/**
-	 * The red-bar notice for the store's registers once the order is in.
-	 *
-	 * @return array<string, mixed>
-	 */
-	public static function placed_notice( array $order, string $ticket, int $total_cents ): array {
-		$items = array();
-		foreach ( $order['lines'] as $line ) {
-			$items[] = $line['quantity'] . 'x ' . $line['name'];
-		}
-		return array(
-			'title'              => self::cut( 'Web order #' . $order['number'] . ' - $' . number_format( $total_cents / 100, 2 ) . ' paid', self::NOTICE_TITLE_LIMIT ),
-			'text'               => self::cut( $order['customer_name'] . ' - ' . implode( ', ', $items ) . ' - ticket ' . $ticket, self::NOTICE_TEXT_LIMIT ),
-			'level'              => 'warning',
-			'chime'              => true,
-			'expires_in_minutes' => 240,
-		);
-	}
-
-	/**
-	 * The notice sent when an order could not be put into Streamline, so staff ring it in.
-	 *
-	 * @return array<string, mixed>
-	 */
-	public static function failed_notice( array $order, string $reason ): array {
-		return array(
-			'title'              => self::cut( 'Web order #' . $order['number'] . ' is NOT in the register', self::NOTICE_TITLE_LIMIT ),
-			'text'               => self::cut( 'Paid online ($' . number_format( $order['total_cents'] / 100, 2 ) . '). Ring it in by hand from the website order. ' . $reason, self::NOTICE_TEXT_LIMIT ),
-			'level'              => 'critical',
-			'chime'              => true,
-			'expires_in_minutes' => 720,
-		);
-	}
-
 	/** One key per website order, identical on every retry, so Streamline never takes it twice. */
 	public static function idempotency_key( string $site, string $order_id ): string {
 		return 'woo-' . substr( preg_replace( '/[^a-z0-9.-]/', '', strtolower( $site ) ), 0, 60 ) . '-' . $order_id;
@@ -422,7 +388,6 @@ final class Streamline_Order_Push {
 		$order->save_meta_data();
 		$order->add_order_note( 'Streamline: in the register as ticket ' . $ticket . ' ($' . number_format( $total / 100, 2 ) . ').' );
 
-		self::call( 'POST', '/notices', Streamline_Order_Payload::placed_notice( $plain, $ticket, $total ) );
 	}
 
 	/** @return array{number:string, total_cents:int, customer_name:string, customer_email:string, customer_phone:string, transaction_id:string, auth_code:string, card_brand:string, last4:string, lines:array, customer_note:string} */
@@ -485,8 +450,9 @@ final class Streamline_Order_Push {
 	}
 
 	private static function give_up( WC_Order $order, array $plain, string $reason ): void {
-		$order->add_order_note( 'Streamline: NOT sent. ' . $reason );
-		self::call( 'POST', '/notices', Streamline_Order_Payload::failed_notice( $plain, $reason ) );
+		// No register alert: web orders never interrupt the register. The order note, the
+		// settings screen's order list and WooCommerce's own new-order email cover it.
+		$order->add_order_note( 'Streamline: NOT sent, ring this order in at the register. ' . $reason );
 	}
 
 	/** @return array{status:int, body:array} */
