@@ -1,0 +1,37 @@
+#!/usr/bin/env bash
+# Builds the release files in dist/ from the plugin folder:
+#   streamline-woocommerce.zip          the install file (its folder name never changes, so
+#                                       WordPress updates the plugin in place)
+#   streamline-woocommerce-X.Y.Z.zip    the same file under its version
+#   update.json                         what installed copies read to find a new version
+#   SHA256SUMS                          checksums of both zips
+set -euo pipefail
+cd "$(dirname "$0")/.."
+
+main=streamline-woocommerce/streamline-woocommerce.php
+repo=Platinum-Relations/streamline-woocommerce-plugin
+header() { sed -n "s/^ \* $1: *//p" "$main" | head -n 1; }
+version=$(header 'Version')
+requires=$(header 'Requires at least')
+requires_php=$(header 'Requires PHP')
+
+if ! [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+	echo "The plugin header has no X.Y.Z Version (found '$version')." >&2
+	exit 1
+fi
+
+rm -rf dist
+mkdir dist
+zip -q -r -X dist/streamline-woocommerce.zip streamline-woocommerce -x '*.DS_Store'
+cp dist/streamline-woocommerce.zip "dist/streamline-woocommerce-$version.zip"
+(cd dist && shasum -a 256 streamline-woocommerce.zip "streamline-woocommerce-$version.zip" > SHA256SUMS)
+cat > dist/update.json <<JSON
+{
+  "version": "$version",
+  "package": "https://github.com/$repo/releases/download/v$version/streamline-woocommerce.zip",
+  "url": "https://github.com/$repo/releases/tag/v$version",
+  "requires": "$requires",
+  "requires_php": "$requires_php"
+}
+JSON
+echo "$version"
