@@ -2,8 +2,8 @@
 /**
  * Plugin Name: Streamline POS for WooCommerce
  * Plugin URI: https://github.com/Platinum-Relations/streamline-woocommerce-plugin
- * Description: Sends each paid WooCommerce order to the store's Streamline POS registers as a paid pickup order, with every option the customer picked. It appears in the registers' Online Orders list.
- * Version: 0.5.1
+ * Description: Sends each paid WooCommerce order to the store's Streamline POS registers as a paid pickup order, with the customer's note and choices. It appears in the registers' Online Orders list.
+ * Version: 0.5.2
  * Requires at least: 6.0
  * Requires PHP: 7.4
  * Requires Plugins: woocommerce
@@ -35,10 +35,13 @@
  * item's Streamline price against the website price.
  *
  * Choices: what the customer picked (Advanced Product Fields, or any add-on plugin that
- * writes order item meta) goes on each matched line as add-ons, by group and choice name;
- * Streamline matches them to the register item's option groups by name. Every choice also
- * travels in the order's special instructions, so nothing is lost where a choice has no
- * match yet or the register does not show add-ons on online orders.
+ * writes order item meta) goes on every line as add-ons, by group and choice name, the
+ * Website copy as much as the register item; Streamline matches them to the item's option
+ * groups by name. The order's special instructions list them too, after the customer's
+ * note. Streamline keeps 1,000 characters there, or what its GET /account publishes
+ * (10,000 after its update); on an order bigger than that, the choices that do not fit
+ * are counted under their item and the last line names the website order that has them
+ * all: nothing is left out without saying so.
  *
  * If a product has no Streamline item yet and the fallback items are configured, the
  * whole order goes in as N x $1.00 + M x $0.01 instead, with every item in the notes.
@@ -62,11 +65,29 @@ if ( ! defined( 'ABSPATH' ) && PHP_SAPI !== 'cli' ) {
  */
 final class Streamline_Order_Payload {
 
+	/**
+	 * The special instructions every Streamline takes. One that publishes a larger limit
+	 * (GET /account, limits.special_instructions) gets that many instead.
+	 */
 	const INSTRUCTIONS_LIMIT = 1000;
-	const NOTICE_TITLE_LIMIT = 120;
-	const NOTICE_TEXT_LIMIT  = 500;
-	const MAX_DOLLARS        = 999;
+	/**
+	 * The customer's own note is shown whole up to this length, or a fifth of a larger
+	 * limit, however many choices the order has; a longer one ends by naming the website
+	 * order that has the rest.
+	 */
+	const CUSTOMER_NOTE_LIMIT = 500;
+	const NOTICE_TITLE_LIMIT  = 120;
+	const NOTICE_TEXT_LIMIT   = 500;
+	const MAX_DOLLARS         = 999;
+	/**
+	 * Streamline's limits on one line's add-ons, unless GET /account publishes others; the
+	 * instructions list anything beyond them.
+	 */
 	const MAX_MODIFIER_GROUPS = 30;
+	const MAX_GROUP_CHOICES   = 50;
+	const GROUP_NAME_LIMIT    = 100;
+	const CHOICE_NAME_LIMIT   = 255;
+	const TYPED_ANSWER_LIMIT  = 1000;
 	const PAYMENT_LABEL_LIMIT = 60;
 
 	/**
@@ -96,24 +117,24 @@ final class Streamline_Order_Payload {
 	 * One Streamline line per website line: the register's own item when the store mapped
 	 * the website item to it, otherwise the website copy named by SKU.
 	 *
-	 * A matched line carries the customer's choices as add-ons. A Website copy has no
-	 * option groups, so its choices travel in the instructions only.
+	 * Every line carries the customer's choices as add-ons, the Website copy as much as
+	 * the register item: Streamline keeps the ones the item has groups for and reports the
+	 * rest, so sending them never stops an order and a copy given groups later gets them.
 	 *
 	 * @param array<int, array{quantity:int, sku:string, product_id?:int, variation_id?:int, choices?:array}> $lines
 	 * @param array<int, int> $map website product or variation id => Streamline variant id
+	 * @param array<string, int> $limits published_limits()
 	 * @return array<int, array{quantity:int, sku?:string, variant_id?:int, modifiers?:array}>
 	 */
-	public static function items_for_lines( array $lines, array $map = array() ): array {
+	public static function items_for_lines( array $lines, array $map = array(), array $limits = array() ): array {
 		$items = array();
 		foreach ( $lines as $line ) {
 			$quantity   = max( 1, (int) $line['quantity'] );
 			$website_id = (int) ( ( $line['variation_id'] ?? 0 ) > 0 ? $line['variation_id'] : ( $line['product_id'] ?? 0 ) );
-			if ( ! isset( $map[ $website_id ] ) ) {
-				$items[] = array( 'sku' => $line['sku'], 'quantity' => $quantity );
-				continue;
-			}
-			$item      = array( 'variant_id' => (int) $map[ $website_id ], 'quantity' => $quantity );
-			$modifiers = self::modifiers( (array) ( $line['choices'] ?? array() ) );
+			$item       = isset( $map[ $website_id ] )
+				? array( 'variant_id' => (int) $map[ $website_id ], 'quantity' => $quantity )
+				: array( 'sku' => $line['sku'], 'quantity' => $quantity );
+			$modifiers  = self::modifiers( (array) ( $line['choices'] ?? array() ), $limits );
 			if ( $modifiers ) {
 				$item['modifiers'] = $modifiers;
 			}
@@ -128,13 +149,12 @@ final class Streamline_Order_Payload {
 	 * bought two or three at a time; such a line goes in as its Website copy instead, whose
 	 * price already includes tax and so multiplies exactly. Discounts are left out of the
 	 * comparison (list_cents is the line before any coupon), so a coupon never costs a
-	 * mapping. The copy has no option groups, so the line's add-ons stay in the
-	 * instructions.
+	 * mapping. The copy keeps the line's add-ons.
 	 *
 	 * @param array<int, array{quantity:int, sku:string, list_cents?:int}> $lines
-	 * @param array<int, array{quantity:int, sku?:string, variant_id?:int}> $items same order as $lines
+	 * @param array<int, array{quantity:int, sku?:string, variant_id?:int, modifiers?:array}> $items same order as $lines
 	 * @param array<int, int|null> $quoted Streamline's total for each mapped line alone, by line index
-	 * @return array<int, array{quantity:int, sku?:string, variant_id?:int}>
+	 * @return array<int, array{quantity:int, sku?:string, variant_id?:int, modifiers?:array}>
 	 */
 	public static function exact_items( array $lines, array $items, array $quoted ): array {
 		foreach ( $items as $index => $item ) {
@@ -143,7 +163,11 @@ final class Streamline_Order_Payload {
 			}
 			$streamline = $quoted[ $index ] ?? null;
 			if ( $streamline === null || (int) $streamline !== (int) $lines[ $index ]['list_cents'] ) {
-				$items[ $index ] = array( 'sku' => $lines[ $index ]['sku'], 'quantity' => $item['quantity'] );
+				$copy = array( 'sku' => $lines[ $index ]['sku'], 'quantity' => $item['quantity'] );
+				if ( isset( $item['modifiers'] ) ) {
+					$copy['modifiers'] = $item['modifiers'];
+				}
+				$items[ $index ] = $copy;
 			}
 		}
 		return $items;
@@ -179,12 +203,15 @@ final class Streamline_Order_Payload {
 	 * choice never stops an order.
 	 *
 	 * @param array<int, array{group?:string, choices?:array<int, string>, text?:string}> $choices
+	 * @param array<string, int> $limits published_limits()
 	 * @return array<int, array{group:string, choices?:array<int, string>, text?:string}>
 	 */
-	public static function modifiers( array $choices ): array {
-		$out = array();
+	public static function modifiers( array $choices, array $limits = array() ): array {
+		$max_groups  = (int) ( $limits['modifier_groups_per_line'] ?? self::MAX_MODIFIER_GROUPS );
+		$max_choices = (int) ( $limits['choices_per_group'] ?? self::MAX_GROUP_CHOICES );
+		$out         = array();
 		foreach ( $choices as $choice ) {
-			if ( count( $out ) >= self::MAX_MODIFIER_GROUPS ) {
+			if ( count( $out ) >= $max_groups ) {
 				break;
 			}
 			$group = trim( (string) ( $choice['group'] ?? '' ) );
@@ -194,7 +221,7 @@ final class Streamline_Order_Payload {
 			if ( array_key_exists( 'text', $choice ) ) {
 				$text = trim( (string) $choice['text'] );
 				if ( $text !== '' ) {
-					$out[] = array( 'group' => self::cut( $group, 100, '' ), 'text' => self::cut( $text, 200 ) );
+					$out[] = array( 'group' => self::cut( $group, self::GROUP_NAME_LIMIT, '' ), 'text' => self::cut( $text, self::TYPED_ANSWER_LIMIT ) );
 				}
 				continue;
 			}
@@ -202,11 +229,11 @@ final class Streamline_Order_Payload {
 			foreach ( (array) ( $choice['choices'] ?? array() ) as $name ) {
 				$name = trim( (string) $name );
 				if ( $name !== '' && ! in_array( $name, $picked, true ) ) {
-					$picked[] = self::cut( $name, 100, '' );
+					$picked[] = self::cut( $name, self::CHOICE_NAME_LIMIT, '' );
 				}
 			}
 			if ( $picked ) {
-				$out[] = array( 'group' => self::cut( $group, 100, '' ), 'choices' => array_slice( $picked, 0, 50 ) );
+				$out[] = array( 'group' => self::cut( $group, self::GROUP_NAME_LIMIT, '' ), 'choices' => array_slice( $picked, 0, $max_choices ) );
 			}
 		}
 		return $out;
@@ -309,29 +336,235 @@ final class Streamline_Order_Payload {
 	}
 
 	/**
-	 * What the kitchen and the register read: the website order number and every item
-	 * with the customer's choices.
+	 * What the kitchen and the register read, in the order it matters: the website order
+	 * number, the customer's own note (an allergy must never be the part that is cut), a
+	 * total that differs, then every item with the customer's choices.
 	 *
-	 * @param array{number:string, transaction_id:string, lines:array<int, array{quantity:int, name:string, options:array<string,string>}>, customer_note:string} $order
+	 * Streamline keeps $limit characters: 1,000 before its update, 10,000 after, either of
+	 * which a big enough order can fill. When the choices do not all fit, each item still
+	 * gets its heading, the choices that fit
+	 * are shown in full, and what is left is counted under the item it belongs to and in a
+	 * last line naming the website order, so staff know to look and nothing goes missing
+	 * without a word.
+	 *
+	 * @param array{number:string, transaction_id:string, lines:array<int, array{quantity:int, name:string, options:array<string,string>, choices?:array}>, customer_note:string} $order
 	 */
-	public static function instructions( array $order, ?int $streamline_total_cents = null ): string {
-		$text = 'WEBSITE ORDER #' . $order['number'] . ' - paid online';
+	public static function instructions( array $order, ?int $streamline_total_cents = null, int $limit = self::INSTRUCTIONS_LIMIT ): string {
+		$limit  = max( self::INSTRUCTIONS_LIMIT, $limit );
+		$number = (string) $order['number'];
+		$head   = 'WEBSITE ORDER #' . $number . ' - paid online';
 		if ( $order['transaction_id'] !== '' ) {
-			$text .= ' (' . trim( ( $order['gateway'] ?? '' ) . ' ' . $order['transaction_id'] ) . ')';
+			$head .= ' (' . trim( ( $order['gateway'] ?? '' ) . ' ' . $order['transaction_id'] ) . ')';
 		}
-		foreach ( $order['lines'] as $line ) {
-			$text .= "\n" . $line['quantity'] . 'x ' . $line['name'];
-			foreach ( $line['options'] as $label => $value ) {
-				$text .= "\n   " . $label . ': ' . $value;
-			}
-		}
-		if ( $order['customer_note'] !== '' ) {
-			$text .= "\nNote: " . $order['customer_note'];
+		$note = trim( (string) $order['customer_note'] );
+		if ( $note !== '' ) {
+			$head .= "\nNote: " . self::cut( $note, max( self::CUSTOMER_NOTE_LIMIT, intdiv( $limit, 5 ) ), '... (the rest is on website order #' . $number . ')' );
 		}
 		if ( $streamline_total_cents !== null && $streamline_total_cents !== $order['total_cents'] ) {
-			$text .= "\nWebsite charged $" . number_format( $order['total_cents'] / 100, 2 ) . ', Streamline total $' . number_format( $streamline_total_cents / 100, 2 ) . '.';
+			$head .= "\nWebsite charged $" . number_format( $order['total_cents'] / 100, 2 ) . ', Streamline total $' . number_format( $streamline_total_cents / 100, 2 ) . '.';
 		}
-		return self::cut( $text, self::INSTRUCTIONS_LIMIT, "\n... more on website order #" . $order['number'] );
+
+		$items         = array();
+		$total_choices = 0;
+		$full          = $head;
+		foreach ( $order['lines'] as $line ) {
+			$item = array(
+				'title' => "\n" . $line['quantity'] . 'x ' . $line['name'],
+				'rows'  => self::choice_rows( $line ),
+				'count' => 0,
+			);
+			$full .= $item['title'];
+			foreach ( $item['rows'] as $row ) {
+				$full          .= self::choice_row( $row['label'], $row['values'] );
+				$item['count'] += count( $row['values'] );
+			}
+			$total_choices += $item['count'];
+			$items[]        = $item;
+		}
+		if ( mb_strlen( $full ) <= $limit ) {
+			return $full;
+		}
+
+		// Room for the last line at its longest, so it always fits.
+		$room = $limit - mb_strlen( $head ) - mb_strlen( self::left_over( count( $items ), $total_choices, $number ) );
+		$kept = 0;
+		foreach ( $items as $item ) {
+			$kept += mb_strlen( $item['title'] ) + ( $item['count'] > 0 ? mb_strlen( self::left_under( $item['count'] ) ) : 0 );
+		}
+
+		if ( $kept > $room ) {
+			// Too many items for even their headings: list the ones that fit and count the rest.
+			$text = $head;
+			$shown = 0;
+			foreach ( $items as $item ) {
+				if ( mb_strlen( $item['title'] ) > $room ) {
+					break;
+				}
+				$text .= $item['title'];
+				$room -= mb_strlen( $item['title'] );
+				$shown++;
+			}
+			return self::cut( $text . self::left_over( count( $items ) - $shown, $total_choices, $number ), $limit, '' );
+		}
+
+		// Every heading and every "+N more" line is reserved; choices fill what is left.
+		$room  -= $kept;
+		$bodies = array();
+		$sizes  = array();
+		foreach ( $items as $index => $item ) {
+			$whole = '';
+			foreach ( $item['rows'] as $row ) {
+				$whole .= self::choice_row( $row['label'], $row['values'] );
+			}
+			$bodies[ $index ] = $whole;
+			$sizes[ $index ]  = array( mb_strlen( $whole ), $index );
+		}
+		// Items whose choices fit whole go in first, smallest first, so a bowl of soup is
+		// never cut short for a salad with every topping. The text keeps the order's order.
+		uasort( $sizes, static function ( array $a, array $b ): int {
+			return $a <=> $b;
+		} );
+		$done = array();
+		foreach ( $sizes as $index => $size ) {
+			if ( $size[0] > $room ) {
+				break;
+			}
+			$done[ $index ] = true;
+			$room          -= $size[0];
+			if ( $items[ $index ]['count'] > 0 ) {
+				$room += mb_strlen( self::left_under( $items[ $index ]['count'] ) );
+			}
+		}
+
+		// The rest, in order: each shows its groups while they fit, then as many choices of
+		// the next group as fit, then counts what is left.
+		$missing = 0;
+		foreach ( $items as $index => $item ) {
+			if ( isset( $done[ $index ] ) ) {
+				continue;
+			}
+			$body    = '';
+			$left    = 0;
+			$stopped = false;
+			foreach ( $item['rows'] as $row ) {
+				if ( $stopped ) {
+					$left += count( $row['values'] );
+					continue;
+				}
+				$whole = self::choice_row( $row['label'], $row['values'] );
+				if ( mb_strlen( $whole ) <= $room ) {
+					$body .= $whole;
+					$room -= mb_strlen( $whole );
+					continue;
+				}
+				$fit = array();
+				foreach ( $row['values'] as $value ) {
+					if ( mb_strlen( self::choice_row( $row['label'], array_merge( $fit, array( $value ) ) ) ) > $room ) {
+						break;
+					}
+					$fit[] = $value;
+				}
+				if ( $fit ) {
+					$part  = self::choice_row( $row['label'], $fit );
+					$body .= $part;
+					$room -= mb_strlen( $part );
+				}
+				$left   += count( $row['values'] ) - count( $fit );
+				$stopped = true;
+			}
+			// Give back what this item's reserved "+N more" line did not use.
+			$room += mb_strlen( self::left_under( $item['count'] ) );
+			if ( $left > 0 ) {
+				$body .= self::left_under( $left );
+				$room -= mb_strlen( self::left_under( $left ) );
+			}
+			$bodies[ $index ] = $body;
+			$missing         += $left;
+		}
+
+		$text = $head;
+		foreach ( $items as $index => $item ) {
+			$text .= $item['title'] . $bodies[ $index ];
+		}
+		if ( $missing > 0 ) {
+			$text .= self::left_over( 0, $missing, $number );
+		}
+		return self::cut( $text, $limit, '' );
+	}
+
+	/**
+	 * One line's choices, a row per group, in the order the website shows them. A group the
+	 * line's structured choices know (Advanced Product Fields, or an add-on plugin's meta)
+	 * is listed choice by choice without price hints; any other detail on the line (a
+	 * variation's attributes, for one) is split where the website separates choices with a
+	 * comma. A structured group with no visible detail is listed too, so it is counted.
+	 *
+	 * @param array{options?:array<string,string>, choices?:array} $line
+	 * @return array<int, array{label:string, values:array<int, string>}>
+	 */
+	public static function choice_rows( array $line ): array {
+		$known = array();
+		foreach ( (array) ( $line['choices'] ?? array() ) as $choice ) {
+			$group = trim( (string) ( $choice['group'] ?? '' ) );
+			if ( $group === '' ) {
+				continue;
+			}
+			$values = array_key_exists( 'text', $choice ) ? array( (string) $choice['text'] ) : (array) ( $choice['choices'] ?? array() );
+			$values = array_values( array_filter( array_map( 'trim', array_map( 'strval', $values ) ), 'strlen' ) );
+			$key    = self::group_key( $group );
+			if ( isset( $known[ $key ] ) ) {
+				$known[ $key ]['values'] = array_merge( $known[ $key ]['values'], $values );
+			} else {
+				$known[ $key ] = array( 'label' => $group, 'values' => $values );
+			}
+		}
+		$rows = array();
+		foreach ( (array) ( $line['options'] ?? array() ) as $label => $value ) {
+			$label = trim( (string) $label );
+			$key   = self::group_key( $label );
+			if ( isset( $known[ $key ] ) ) {
+				$values = $known[ $key ]['values'];
+				unset( $known[ $key ] );
+			} else {
+				$values = array_values( array_filter( array_map( 'trim', explode( ', ', (string) $value ) ), 'strlen' ) );
+			}
+			if ( $label !== '' && $values ) {
+				$rows[] = array( 'label' => $label, 'values' => $values );
+			}
+		}
+		foreach ( $known as $group ) {
+			if ( $group['values'] ) {
+				$rows[] = $group;
+			}
+		}
+		return $rows;
+	}
+
+	/** A group's name compared the way Streamline compares it: any case, entities decoded. */
+	private static function group_key( string $name ): string {
+		return mb_strtolower( trim( html_entity_decode( $name, ENT_QUOTES, 'UTF-8' ) ) );
+	}
+
+	/** @param array<int, string> $values */
+	private static function choice_row( string $label, array $values ): string {
+		return "\n   " . $label . ': ' . implode( ', ', $values );
+	}
+
+	/** The line under an item whose choices did not all fit. */
+	private static function left_under( int $choices ): string {
+		return "\n   +" . $choices . ' more choice' . ( $choices === 1 ? '' : 's' );
+	}
+
+	/** The last line when anything did not fit: how much, and where to read it. */
+	private static function left_over( int $items, int $choices, string $number ): string {
+		$parts = array();
+		if ( $items > 0 ) {
+			$parts[] = $items . ' more item' . ( $items === 1 ? '' : 's' );
+		}
+		if ( $choices > 0 ) {
+			$parts[] = $choices . ' more choice' . ( $choices === 1 ? '' : 's' );
+		}
+		return $parts ? "\n... " . implode( ' and ', $parts ) . ' on website order #' . $number : '';
 	}
 
 	/**
@@ -342,7 +575,7 @@ final class Streamline_Order_Payload {
 	 * @param array<int, array{variant_id:int, quantity:int}> $items
 	 * @return array<string, mixed>
 	 */
-	public static function order_body( array $order, array $items, int $total_cents ): array {
+	public static function order_body( array $order, array $items, int $total_cents, int $instructions_limit = self::INSTRUCTIONS_LIMIT ): array {
 		$payment = array(
 			'type'          => 'external',
 			'amount_cents'  => $total_cents,
@@ -363,11 +596,31 @@ final class Streamline_Order_Payload {
 			'customer_email'       => $order['customer_email'],
 			'customer_phone'       => self::cut( $order['customer_phone'], 40 ),
 			'order_type'           => 'pickup',
-			'special_instructions' => self::instructions( $order, $total_cents ),
+			'special_instructions' => self::instructions( $order, $total_cents, $instructions_limit ),
 			'expected_total_cents' => $total_cents,
 			'external_reference'   => self::cut( 'WEB-' . $order['number'], 100 ),
 			'notify_customer'      => false,
 			'payments'             => array( $payment ),
+		);
+	}
+
+	/**
+	 * The order limits in a GET /account answer, each one this plugin's own where the
+	 * answer has none (a Streamline before its update, or one that could not be asked).
+	 * Special instructions never go below the 1,000 every Streamline takes.
+	 *
+	 * @param array<string, mixed> $account
+	 * @return array{special_instructions:int, modifier_groups_per_line:int, choices_per_group:int}
+	 */
+	public static function published_limits( array $account ): array {
+		$published = is_array( $account['data']['limits'] ?? null ) ? $account['data']['limits'] : array();
+		$pick      = static function ( string $key, int $fallback ) use ( $published ): int {
+			return isset( $published[ $key ] ) && is_int( $published[ $key ] ) && $published[ $key ] > 0 ? $published[ $key ] : $fallback;
+		};
+		return array(
+			'special_instructions'     => max( self::INSTRUCTIONS_LIMIT, $pick( 'special_instructions', self::INSTRUCTIONS_LIMIT ) ),
+			'modifier_groups_per_line' => $pick( 'modifier_groups_per_line', self::MAX_MODIFIER_GROUPS ),
+			'choices_per_group'        => $pick( 'choices_per_group', self::MAX_GROUP_CHOICES ),
 		);
 	}
 
@@ -532,8 +785,9 @@ final class Streamline_Order_Push {
 		$order->update_meta_data( self::META_ATTEMPTS, $attempt );
 		$order->save_meta_data();
 
-		$plain = self::describe( $order );
-		$items = Streamline_Order_Payload::items_for_lines( $plain['lines'], self::item_map() );
+		$plain  = self::describe( $order );
+		$limits = self::limits();
+		$items  = Streamline_Order_Payload::items_for_lines( $plain['lines'], self::item_map(), $limits );
 		$items = Streamline_Order_Payload::exact_items( $plain['lines'], $items, self::quote_each_mapped( $items ) );
 		$quote = self::call( 'POST', '/quote', array( 'order_type' => 'pickup', 'items' => $items ) );
 
@@ -553,7 +807,7 @@ final class Streamline_Order_Push {
 		}
 		$total = (int) ( $quote['body']['data']['total_cents'] ?? 0 );
 
-		$body   = Streamline_Order_Payload::order_body( $plain, $items, $total );
+		$body   = Streamline_Order_Payload::order_body( $plain, $items, $total, $limits['special_instructions'] );
 		$key    = Streamline_Order_Payload::idempotency_key( wp_parse_url( home_url(), PHP_URL_HOST ), (string) $order->get_id() );
 		$result = self::call( 'POST', '/orders', $body, $key );
 		if ( $result['status'] !== 201 && $result['status'] !== 200 ) {
@@ -566,6 +820,19 @@ final class Streamline_Order_Push {
 		$order->save_meta_data();
 		$order->add_order_note( 'Streamline: in the register as ticket ' . $ticket . ' ($' . number_format( $total / 100, 2 ) . ').' );
 
+	}
+
+	/**
+	 * This Streamline's order limits (special instructions, add-on groups per line,
+	 * choices per group): what GET /account publishes, or the ones every Streamline takes
+	 * when it publishes none or cannot be asked. Asked on every order, so a Streamline
+	 * update counts at once.
+	 *
+	 * @return array{special_instructions:int, modifier_groups_per_line:int, choices_per_group:int}
+	 */
+	public static function limits(): array {
+		$account = self::call( 'GET', '/account', array() );
+		return Streamline_Order_Payload::published_limits( $account['status'] === 200 ? $account['body'] : array() );
 	}
 
 	/**
@@ -593,7 +860,7 @@ final class Streamline_Order_Push {
 		foreach ( $order->get_items() as $item ) {
 			$options = array();
 			foreach ( $item->get_formatted_meta_data( '_', true ) as $meta ) {
-				$options[ wp_strip_all_tags( $meta->display_key ) ] = trim( wp_strip_all_tags( html_entity_decode( $meta->display_value ) ) );
+				$options[ trim( wp_strip_all_tags( html_entity_decode( (string) $meta->display_key ) ) ) ] = trim( wp_strip_all_tags( html_entity_decode( (string) $meta->display_value ) ) );
 			}
 			$lines[] = array(
 				'quantity' => (int) $item->get_quantity(),
@@ -651,7 +918,7 @@ final class Streamline_Order_Push {
 			if ( in_array( (string) $meta->key, $attributes, true ) ) {
 				continue;
 			}
-			$group = trim( wp_strip_all_tags( (string) $meta->display_key ) );
+			$group = trim( wp_strip_all_tags( html_entity_decode( (string) $meta->display_key ) ) );
 			$value = trim( wp_strip_all_tags( html_entity_decode( (string) $meta->display_value ) ) );
 			if ( $group !== '' && $value !== '' ) {
 				$out[] = array( 'group' => $group, 'choices' => Streamline_Order_Payload::split_choices( $value ) );
