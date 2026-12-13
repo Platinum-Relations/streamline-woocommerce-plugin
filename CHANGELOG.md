@@ -5,10 +5,20 @@
 - **Card (Streamline), a new payment method.** Customers type their card into Datacap's
   secure frame on the checkout page, and Streamline charges it through the store's own
   Datacap account while it places the order at the registers. Card numbers never reach the
-  website. Switch it on in WooCommerce -> Settings -> Payments next to any other method;
+  website. Switch it on in WooCommerce → Settings → Payments next to any other method;
   nothing else is switched off. It is offered once the website's Streamline key may charge
-  cards ("Charge cards") and the store takes cards online, and the settings screen says
-  which of the two is missing.
+  cards ("Charge cards") and the store takes cards online.
+- **Whether the account can take cards, asked automatically.** The plugin asks Streamline
+  whether the account has what online card payment needs. Until it does, Card
+  (Streamline) still shows as the recommended method, greyed out with the reason (no
+  Datacap online credentials yet, online card payment switched off, or a key that may not
+  charge cards), and its switch stays locked.
+- **Payments & security checks.** A new panel on the Overview, and in Site Health, lists
+  each payment method and how it takes card details, and flags card fields typed on the
+  website's own page (SAQ A-EP scope), payment debug logging left on in a live store
+  (critical, also a dismissable notice on WooCommerce screens), and updates waiting while
+  card fields are on the page. They report what the plugin can see, not a compliance
+  verdict.
 - A declined card keeps the register order open and unpaid. The customer can try another
   card at once, or later from the order's "Pay for order" link, and the same register
   order is paid. One left unpaid is cancelled by Streamline as abandoned.

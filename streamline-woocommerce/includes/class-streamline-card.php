@@ -37,7 +37,7 @@ final class Streamline_Card_Charge {
 	 * Whether this store can take Card (Streamline), and what Datacap's frame needs. Read
 	 * from GET /account and kept for ten minutes, so a checkout page never waits on it.
 	 *
-	 * @return array{ready:bool, problem:string, form:array{environment:string, token_key:string, token_script_url:string}|null}
+	 * @return array{ready:bool, reason:string, problem:string, account_ready:bool|null, missing:array<int, string>, form:array{environment:string, token_key:string, token_script_url:string}|null}
 	 */
 	public static function readiness( bool $fresh = false ): array {
 		$cached = $fresh ? false : get_transient( self::FORM_CACHE );
@@ -45,8 +45,18 @@ final class Streamline_Card_Charge {
 			return $cached;
 		}
 		$has_secret = Streamline_Order_Push::secret() !== '';
-		$account    = $has_secret ? Streamline_Order_Push::call( 'GET', '/account', array() ) : array( 'status' => 0, 'body' => array() );
-		$state      = Streamline_Order_Payload::card_readiness( $has_secret, $account );
+		return self::remember_readiness( $has_secret ? Streamline_Order_Push::call( 'GET', '/account', array() ) : array( 'status' => 0, 'body' => array() ) );
+	}
+
+	/**
+	 * Readiness from a GET /account answer already in hand (the plugin's screen asks on
+	 * every visit), kept like readiness() keeps its own.
+	 *
+	 * @param array{status:int, body:array} $account
+	 * @return array{ready:bool, reason:string, problem:string, account_ready:bool|null, missing:array<int, string>, form:array|null}
+	 */
+	public static function remember_readiness( array $account ): array {
+		$state = Streamline_Order_Payload::card_readiness( Streamline_Order_Push::secret() !== '', $account );
 		set_transient( self::FORM_CACHE, $state, $state['ready'] ? self::FORM_TTL : self::RETRY_TTL );
 		return $state;
 	}

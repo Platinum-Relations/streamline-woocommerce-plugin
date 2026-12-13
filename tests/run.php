@@ -387,8 +387,8 @@ check( 'a store setup problem is not shown to the customer', $setup['state'] ===
 
 // Whether Card (Streamline) can be offered.
 $form    = array( 'environment' => 'production', 'token_key' => 'TK', 'token_script_url' => 'https://token.dcap.com/v1/client/hosted' );
-$account = static function ( array $permissions, $card_form ): array {
-	return array( 'status' => 200, 'body' => array( 'data' => array( 'key' => array( 'permissions' => $permissions ), 'payments' => array( 'card_form' => $card_form ) ) ) );
+$account = static function ( array $permissions, $card_form, array $missing = array() ): array {
+	return array( 'status' => 200, 'body' => array( 'data' => array( 'key' => array( 'permissions' => $permissions ), 'payments' => array( 'card_available' => ! $missing, 'card_missing' => $missing, 'card_form' => $card_form ) ) ) );
 };
 $ready = Streamline_Order_Payload::card_readiness( true, $account( array( 'orders.write', 'payments.card' ), $form ) );
 same( 'a key that may charge cards, at a store taking them, is ready', array( true, $form ), array( $ready['ready'], $ready['form'] ) );
@@ -402,6 +402,60 @@ check( 'Datacap\'s certification script is fine', Streamline_Order_Payload::card
 same( 'a production Streamline uses the release script', 'https://js.stlpos.com/v1/store.js', Streamline_Order_Payload::sdk_url_for( 'stlpos.com' ) );
 same( 'dev uses the dev script', 'https://js.dev.stlpos.com/v1/store.js', Streamline_Order_Payload::sdk_url_for( 'dev.stlpos.com' ) );
 same( 'a lookalike host is not dev', 'https://js.stlpos.com/v1/store.js', Streamline_Order_Payload::sdk_url_for( 'notdev.stlpos.com' ) );
+
+// The account says what it lacks: Card (Streamline) shows, greyed out, with the reason.
+$no_creds = Streamline_Order_Payload::card_readiness( true, $account( array( 'orders.write' ), null, array( 'online_payment_off', 'api_key', 'token_key' ) ) );
+same( 'an account without Datacap online credentials is not set up', array( false, 'account_not_set_up', false ), array( $no_creds['ready'], $no_creds['reason'], $no_creds['account_ready'] ) );
+same( 'and says which credentials, and where to add them', 'Card (Streamline) is not an option yet: your Streamline account has no Datacap online credentials configured (Pay API key and token key). Add them and switch on online card payment in Streamline (Online Center, Payments).', $no_creds['problem'] );
+check( 'the account is checked before the key: a key without payments.card still hears what the account lacks', $no_creds['reason'] === 'account_not_set_up' );
+same( 'every credential missing is listed', 'Card (Streamline) is not an option yet: your Streamline account has no Datacap online credentials configured (e-commerce merchant ID, Pay API key and token key). Add them in Streamline (Online Center, Payments).', Streamline_Order_Payload::card_setup_problem( array( 'ecommerce_merchant', 'api_key', 'token_key' ) ) );
+same( 'credentials on file but switched off says so', 'Card (Streamline) is not an option yet: online card payment is switched off for your Streamline account. Switch it on in Streamline (Online Center, Payments).', Streamline_Order_Payload::card_setup_problem( array( 'online_payment_off' ) ) );
+check( 'another processor is named', strpos( Streamline_Order_Payload::card_setup_problem( array( 'gateway_unsupported', 'api_key' ) ), 'not Datacap' ) !== false );
+$ready_account_key = Streamline_Order_Payload::card_readiness( true, $account( array( 'orders.write' ), null ) );
+same( 'a ready account with a key that may not charge cards: tick Charge cards', array( 'key_not_allowed', true ), array( $ready_account_key['reason'], $ready_account_key['account_ready'] ) );
+$old = Streamline_Order_Payload::card_readiness( true, array( 'status' => 200, 'body' => array( 'data' => array( 'key' => array( 'permissions' => array( 'payments.card' ) ), 'payments' => array( 'card_available' => false ) ) ) ) );
+same( 'a Streamline from before card_missing with no Pay API credentials reads as not set up', 'account_not_set_up', $old['reason'] );
+
+// Payment and security checks.
+same( 'Authorize.net takes the card on the page', 'page', Streamline_Payment_Checks::entry( 'anet' )['kind'] );
+same( 'Stripe\'s other methods are Stripe\'s forms', 'frame', Streamline_Payment_Checks::entry( 'stripe_sepa' )['kind'] );
+same( 'an unknown method is "check with your provider"', 'unknown', Streamline_Payment_Checks::entry( 'some_gateway' )['kind'] );
+check( 'Authorize.net Debug Mode On is debug logging', Streamline_Payment_Checks::debug_on( array( 'logging' => 'yes' ) ) );
+check( 'Debug Mode Off is not', ! Streamline_Payment_Checks::debug_on( array( 'logging' => 'no', 'debug_mode' => 'off' ) ) );
+check( 'Authorize.net in production is live', Streamline_Payment_Checks::live( array( 'testmode' => 'production' ) ) );
+check( 'Authorize.net in its sandbox is not', ! Streamline_Payment_Checks::live( array( 'testmode' => 'test' ) ) );
+check( 'Stripe test mode is not live', ! Streamline_Payment_Checks::live( array( 'testmode' => 'yes' ) ) );
+check( 'an environment named sandbox is not live', ! Streamline_Payment_Checks::live( array( 'environment' => 'sandbox' ) ) );
+
+$anet      = array( 'id' => 'anet', 'title' => 'Credit Card', 'settings' => array( 'testmode' => 'production', 'logging' => 'yes' ) );
+$findings  = Streamline_Payment_Checks::findings( array( $anet, array( 'id' => 'cod', 'title' => 'Cash on pickup', 'settings' => array() ) ), array( 'plugins' => 8, 'themes' => 0, 'core' => false ) );
+$by_id     = array();
+foreach ( $findings as $finding ) {
+	$by_id[ $finding['id'] ] = $finding;
+}
+same( 'something to fix now comes first', array( 'payment_debug', 'critical' ), array( $findings[0]['id'], $findings[0]['status'] ) );
+check( 'debug logging names the payment method', strpos( $by_id['payment_debug']['paragraphs'][0], 'Authorize.Net (Credit Card): debug logging' ) === 0, $by_id['payment_debug']['paragraphs'][0] );
+same( 'debug logging links to that method\'s settings', 'admin.php?page=wc-settings&tab=checkout&section=anet', $by_id['payment_debug']['action']['path'] );
+same( 'card fields on the page is recommended, not a verdict', 'recommended', $by_id['card_on_page']['status'] );
+check( 'it says SAQ A-EP and whose responsibility it is', strpos( $by_id['card_on_page']['paragraphs'][0], 'SAQ A-EP' ) !== false && strpos( $by_id['card_on_page']['paragraphs'][0], 'merchant\'s responsibility' ) !== false );
+check( 'it recommends Card (Streamline) because Streamline and Datacap carry the card-data side', strpos( $by_id['card_on_page']['paragraphs'][1], 'Recommended: Card (Streamline)' ) === 0 && strpos( $by_id['card_on_page']['paragraphs'][1], 'carry the card-data side of PCI compliance' ) !== false );
+foreach ( $findings as $finding ) {
+	check( 'no finding says the merchant is or is not compliant (' . $finding['id'] . ')', ! preg_match( '/\b(not compliant|non-compliant|are compliant|is compliant)\b/i', implode( ' ', $finding['paragraphs'] ) ) );
+}
+same( 'updates waiting while card fields are on the page', '8 plugins have updates waiting', $by_id['updates_waiting']['label'] );
+$both = Streamline_Payment_Checks::findings( array( $anet, array( 'id' => 'streamline_card', 'title' => 'Card (Streamline)', 'settings' => array() ) ), array( 'plugins' => 0, 'themes' => 0, 'core' => false ) );
+$both_page = array_values( array_filter( $both, static function ( $f ) { return $f['id'] === 'card_on_page'; } ) )[0];
+check( 'with Card (Streamline) on beside Authorize.net, it says the site stays in A-EP while both are on', strpos( $both_page['paragraphs'][1], 'Card (Streamline) is on' ) === 0 && strpos( $both_page['paragraphs'][1], 'stays in SAQ A-EP' ) !== false );
+same( 'with both on, the action opens the payment methods, where the other one is switched off', 'admin.php?page=wc-settings&tab=checkout', $both_page['action']['path'] );
+check( 'no updates finding when nothing is waiting', ! in_array( 'updates_waiting', array_column( $both, 'id' ), true ) );
+$clean = Streamline_Payment_Checks::findings( array( array( 'id' => 'streamline_card', 'title' => 'Card (Streamline)', 'settings' => array() ), array( 'id' => 'stripe', 'title' => 'Stripe', 'settings' => array( 'testmode' => 'yes', 'logging' => 'yes' ) ) ), array( 'plugins' => 3, 'themes' => 0, 'core' => true ) );
+same( 'frames only, and debug logging only in test mode: all good', array( 'good', 'good' ), array_column( $clean, 'status' ) );
+$clean_page = array_values( array_filter( $clean, static function ( $f ) { return $f['id'] === 'card_on_page'; } ) )[0];
+same( 'each method is named once, by its own title when that already says who it is', 'Card (Streamline): Datacap\'s secure frame, charged through Streamline.', $clean_page['paragraphs'][0] );
+check( 'without card fields on the page, updates are left to WordPress\'s own check', ! in_array( 'updates_waiting', array_column( $clean, 'id' ), true ) );
+same( 'updates read naturally', '1 plugin, 2 themes and WordPress have updates waiting', Streamline_Payment_Checks::updates_waiting( array( 'plugins' => 1, 'themes' => 2, 'core' => true ) ) );
+same( 'one update reads naturally', 'WordPress has an update waiting', Streamline_Payment_Checks::updates_waiting( array( 'plugins' => 0, 'themes' => 0, 'core' => true ) ) );
+check( 'a dismissed notice comes back when another method turns debug logging on', Streamline_Payment_Checks::signature( $by_id['payment_debug'] ) !== Streamline_Payment_Checks::signature( array_merge( $by_id['payment_debug'], array( 'gateways' => array( 'anet', 'stripe' ) ) ) ) );
 
 echo $passes . ' passed, ' . $failures . " failed\n";
 exit( $failures === 0 ? 0 : 1 );

@@ -238,7 +238,68 @@
 			}).join('') +
 			'</ul></div><div><h2>Recent paid orders</h2><p class="ov-sub">The register ticket for each website order.</p>' +
 			(orders ? '<table class="ov-orders"><thead><tr><th>Order</th><th>Total</th><th>On the register</th></tr></thead><tbody>' + orders + '</tbody></table>' : '') +
-			'<p class="ov-empty">' + (orders ? 'The next paid order shows here with its register ticket number, usually within seconds.' : 'No paid orders yet. The first one shows here with its register ticket number.') + '</p></div></div>';
+			'<p class="ov-empty">' + (orders ? 'The next paid order shows here with its register ticket number, usually within seconds.' : 'No paid orders yet. The first one shows here with its register ticket number.') + '</p></div></div>' +
+			paymentsHtml();
+	}
+
+	/* ---------- payments & security ---------- */
+	/*
+	 * Card (Streamline) always shows, as the recommended way to take cards; greyed out with
+	 * Streamline's reason while the account can't take cards online. The findings are what
+	 * this website shows about how it takes payments, never a compliance verdict.
+	 */
+	function paymentsHtml() {
+		var P = B.payments || { methods: [], findings: [], card_on: false, card_settings: '' };
+		var st = state.status;
+		var card = st && st.card ? st.card : null;
+		var mode;
+		var why;
+		var action = '';
+		if (!state.hasKey) {
+			mode = 'off'; why = 'Connect this website to Streamline first.';
+		} else if (st === null) {
+			mode = 'wait'; why = 'Asking Streamline whether your account can take cards online.';
+		} else if (!st.connected) {
+			mode = 'off'; why = 'Streamline could not be reached, so whether your account can take cards online is not known yet.';
+		} else if (!card) {
+			mode = 'off'; why = 'This Streamline does not offer it yet.';
+		} else if (card.ready && P.card_on) {
+			mode = 'on'; why = 'On. Customers pay by card in Datacap\'s secure frame, and orders reach the registers already paid.';
+			action = '<a class="stl-link" href="' + esc(P.card_settings) + '">Settings</a>';
+		} else if (card.ready) {
+			mode = 'ready'; why = 'Your Streamline account is ready. Switch it on next to your other payment methods; none of them is switched off.';
+			action = '<a class="stl-btn primary" href="' + esc(P.card_settings) + '">Switch it on</a>';
+		} else {
+			mode = 'off'; why = card.problem + (P.card_on ? ' It is switched on, but not offered at checkout until then.' : '');
+		}
+		var label = { on: 'On', ready: 'Ready to switch on', wait: 'Checking', off: 'Not available' }[mode];
+		var chip = mode === 'on' ? 'ok' : mode === 'ready' ? 'info' : mode === 'wait' ? 'web' : 'bad';
+
+		var cardHtml = '<div class="pay-card' + (mode === 'off' ? ' is-off' : '') + '">' +
+			'<div class="pay-card-head"><b>Card (Streamline)</b><span class="stl-chip info">Recommended</span><span class="grow"></span><span class="stl-chip ' + chip + '">' + label + '</span></div>' +
+			'<p class="pay-card-what">Card numbers are typed into Datacap\'s secure frame and charged through Streamline\'s Pay API, so Streamline and Datacap carry the card-data side of PCI compliance. Your website never sees a card number.</p>' +
+			'<p class="pay-card-why">' + esc(why) + '</p>' + (action ? '<div class="pay-card-act">' + action + '</div>' : '') + '</div>';
+
+		var KIND = { page: ['todo', 'On your page'], frame: ['ok', 'Secure form'], none: ['web', 'No card online'], unknown: ['web', 'Check with your provider'] };
+		var methods = (P.methods || []).map(function (m) {
+			var k = KIND[m.kind] || KIND.unknown;
+			return '<tr><td><b>' + esc(m.title) + '</b><span class="why">' + esc(m.how) + '</span></td><td><span class="stl-chip ' + k[0] + '">' + k[1] + '</span></td></tr>';
+		}).join('');
+
+		var findings = (P.findings || []).map(function (f) {
+			var cls = f.status === 'good' ? 'ok' : f.status === 'critical' ? 'bad' : 'todo';
+			var icon = f.status === 'good' ? '✓' : '!';
+			var body = (f.paragraphs || []).map(function (t) { return '<span class="why">' + esc(t) + '</span>'; }).join('');
+			var link = f.url && f.status !== 'good' ? '<a class="stl-link pay-act" href="' + esc(f.url) + '">' + esc(f.action.label) + '</a>' : '';
+			return '<li><span class="ov-icon ' + cls + '" aria-hidden="true">' + icon + '</span><span><b>' + esc(f.label) + '</b>' + body + link + '</span></li>';
+		}).join('');
+
+		return '<section class="pay" aria-labelledby="pay-h"><h2 id="pay-h">Payments &amp; security</h2>' +
+			'<p class="ov-sub">How this website takes payments, from what this plugin can see. Also in Tools, Site Health.</p>' +
+			'<div class="ov-grid"><div>' + cardHtml +
+			(methods ? '<table class="ov-orders pay-methods"><thead><tr><th>Payment methods switched on</th><th>Card details</th></tr></thead><tbody>' + methods + '</tbody></table>' : '<p class="ov-empty">No payment method is switched on.</p>') +
+			'</div><div><ul class="ov-list">' + findings + '</ul>' +
+			'<p class="ov-empty">These checks report what this plugin can see. They are not a PCI compliance assessment: PCI compliance is the merchant\'s responsibility.</p></div></div></section>';
 	}
 
 	/* ---------- items ---------- */
