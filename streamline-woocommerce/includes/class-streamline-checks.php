@@ -9,7 +9,9 @@
  * with it Streamline's Pay API and Datacap carry the card-data side of PCI compliance.
  *
  * Shown in Tools -> Site Health, on the plugin's Overview, and (only for something to
- * fix now) as one dismissible notice on WooCommerce screens.
+ * fix now) as one dismissible notice on WooCommerce screens. Also reported to Streamline
+ * (PUT /website-report), which shows them with this website's key in the back office:
+ * soon after they change, and once a day.
  */
 
 if ( ! defined( 'ABSPATH' ) && PHP_SAPI !== 'cli' ) {
@@ -20,6 +22,18 @@ final class Streamline_Payment_Checks {
 
 	const DISMISSED      = 'streamline_dismissed_checks';
 	const DISMISS_ACTION = 'streamline_dismiss_check';
+
+	/** The last report sent to Streamline: {sig, at, status}. */
+	const REPORTED = 'streamline_website_report';
+
+	/** The daily cron event that keeps Streamline's copy fresh. */
+	const REPORT_EVENT = 'streamline_website_report';
+
+	/** A one-off event shortly after a payment method's settings change. */
+	const REPORT_SOON = 'streamline_website_report_soon';
+
+	/** A report unchanged for this long is sent again, so Streamline can tell it is current. */
+	const REPORT_EVERY = 86400;
 
 	/**
 	 * How the payment methods this plugin knows take a card. `page`: card fields on the
@@ -216,6 +230,130 @@ final class Streamline_Payment_Checks {
 		add_filter( 'site_status_tests', array( self::class, 'site_health' ) );
 		add_action( 'admin_notices', array( self::class, 'notice' ) );
 		add_action( 'admin_post_' . self::DISMISS_ACTION, array( self::class, 'dismiss' ) );
+		add_action( self::REPORT_EVENT, array( self::class, 'report' ) );
+		add_action( self::REPORT_SOON, array( self::class, 'report' ) );
+		add_action( 'updated_option', array( self::class, 'settings_changed' ) );
+		add_action( 'added_option', array( self::class, 'settings_changed' ) );
+		add_action( 'admin_init', array( self::class, 'schedule' ) );
+	}
+
+	/**
+	 * A payment method's settings changed (its form saved, or switched on or off in the
+	 * Payments list): report a minute later. Not in this request, because WooCommerce's
+	 * payment method objects here may still hold the settings from before the save.
+	 *
+	 * @param mixed $option
+	 */
+	public static function settings_changed( $option ): void {
+		if ( is_string( $option ) && self::is_payment_settings( $option ) && ! wp_next_scheduled( self::REPORT_SOON ) ) {
+			wp_schedule_single_event( time() + 60, self::REPORT_SOON );
+		}
+	}
+
+	/** WooCommerce keeps each payment method's settings in `woocommerce_{id}_settings`. */
+	public static function is_payment_settings( string $option ): bool {
+		return (bool) preg_match( '/^woocommerce_[a-z0-9_\-]+_settings$/i', $option );
+	}
+
+	public static function schedule(): void {
+		if ( ! wp_next_scheduled( self::REPORT_EVENT ) ) {
+			wp_schedule_event( time() + 3600, 'daily', self::REPORT_EVENT );
+		}
+	}
+
+	public static function unschedule(): void {
+		wp_clear_scheduled_hook( self::REPORT_EVENT );
+		wp_clear_scheduled_hook( self::REPORT_SOON );
+	}
+
+	/**
+	 * What Streamline keeps with this website's key: each payment method switched on and
+	 * how it takes card details, and every check with its paragraphs as one detail. Only
+	 * names, titles and findings: never a setting's value.
+	 *
+	 * @param array<int, array{id:string, title:string, settings:array}> $gateways
+	 * @param array<int, array{id:string, status:string, label:string, paragraphs:array<int, string>}> $findings
+	 */
+	public static function report_body( array $gateways, array $findings, string $platform_version, string $plugin_version, string $website_url ): array {
+		$methods = array();
+		foreach ( array_slice( $gateways, 0, 30 ) as $gateway ) {
+			$methods[] = array(
+				'id'           => self::clip( (string) $gateway['id'], 80 ),
+				'title'        => self::clip( (string) $gateway['title'], 120 ),
+				'card_details' => self::entry( (string) $gateway['id'] )['kind'],
+			);
+		}
+		$checks = array();
+		foreach ( array_slice( $findings, 0, 20 ) as $finding ) {
+			$checks[] = array(
+				'id'     => self::clip( (string) $finding['id'], 60 ),
+				'status' => (string) $finding['status'],
+				'label'  => self::clip( (string) $finding['label'], 200 ),
+				'detail' => self::clip( implode( ' ', (array) $finding['paragraphs'] ), 2000 ),
+			);
+		}
+		return array(
+			'platform'         => 'woocommerce',
+			'platform_version' => self::clip( $platform_version, 40 ),
+			'plugin_version'   => self::clip( $plugin_version, 40 ),
+			'website_url'      => self::clip( $website_url, 255 ),
+			'payment_methods'  => $methods,
+			'checks'           => $checks,
+		);
+	}
+
+	/**
+	 * Whether to send: the report changed since the last one Streamline took, or that one is
+	 * a day old.
+	 *
+	 * @param mixed $last the stored {sig, at}
+	 */
+	public static function report_due( array $body, $last, int $now ): bool {
+		if ( ! is_array( $last ) || ( $last['sig'] ?? '' ) !== self::report_signature( $body ) ) {
+			return true;
+		}
+		// A little early, so the daily event never just misses it.
+		return $now - (int) ( $last['at'] ?? 0 ) >= self::REPORT_EVERY - 600;
+	}
+
+	public static function report_signature( array $body ): string {
+		return md5( (string) json_encode( $body ) );
+	}
+
+	/**
+	 * Send the report when it is due. Runs from the daily event, a minute after a payment
+	 * method's settings change (turning a debug log off shows in Streamline soon after),
+	 * and when the plugin's Overview asks Streamline for its status.
+	 */
+	public static function report(): void {
+		if ( Streamline_Order_Push::secret() === '' ) {
+			return;
+		}
+		$body = self::report_body(
+			self::enabled_gateways(),
+			self::current(),
+			defined( 'WC_VERSION' ) ? (string) WC_VERSION : '',
+			class_exists( 'Streamline_Admin' ) ? Streamline_Admin::version() : '',
+			home_url( '/' )
+		);
+		if ( ! self::report_due( $body, get_option( self::REPORTED ), time() ) ) {
+			return;
+		}
+		$response = Streamline_Order_Push::call( 'PUT', '/website-report', $body );
+		// 404: a Streamline without website reports yet. Remembered like a success, so it is
+		// asked again only when the report changes or tomorrow.
+		if ( in_array( (int) $response['status'], array( 200, 404 ), true ) ) {
+			update_option(
+				self::REPORTED,
+				array( 'sig' => self::report_signature( $body ), 'at' => time(), 'status' => (int) $response['status'] ),
+				false
+			);
+		}
+	}
+
+	private static function clip( string $text, int $length ): string {
+		$text = trim( $text );
+		return function_exists( 'mb_substr' ) ? mb_substr( $text, 0, $length ) : substr( $text, 0, $length );
 	}
 
 	/** @return array<int, array{id:string, status:string, label:string, paragraphs:array<int, string>, gateways:array<int, string>, action:array|null}> */

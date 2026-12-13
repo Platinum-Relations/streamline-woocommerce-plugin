@@ -286,6 +286,11 @@ website, it lists each payment method switched on and how it takes card details,
 These checks report what the plugin can see. They are not a PCI compliance assessment, and
 PCI compliance stays the merchant's responsibility.
 
+The plugin also sends them to Streamline, which shows them with this website's key in
+**Online Center → Website & API**: the payment methods and how each takes card details,
+and each check, never a setting's value. They are sent once a day, a minute after a payment
+method's settings change, and when the plugin's Overview is opened.
+
 ## What is sent to Streamline
 
 For each paid order, and nothing else:
@@ -300,8 +305,12 @@ For each paid order, and nothing else:
 With Card (Streamline), the order also carries the one-time token from Datacap's frame and
 the billing ZIP code, for the card issuer's address check.
 
-**Never sent:** card numbers, security codes, passwords, or anything about customers who
-haven't placed a paid order.
+Once a day, and when they change, the payment checks above: each payment method's name and
+how it takes card details, the checks' findings, the WooCommerce and plugin versions, and the
+website's address.
+
+**Never sent:** card numbers, security codes, passwords, a payment method's settings, or
+anything about customers who haven't placed a paid order.
 
 ## Security
 

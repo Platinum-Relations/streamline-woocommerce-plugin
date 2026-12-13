@@ -453,6 +453,25 @@ same( 'frames only, and debug logging only in test mode: all good', array( 'good
 $clean_page = array_values( array_filter( $clean, static function ( $f ) { return $f['id'] === 'card_on_page'; } ) )[0];
 same( 'each method is named once, by its own title when that already says who it is', 'Card (Streamline): Datacap\'s secure frame, charged through Streamline.', $clean_page['paragraphs'][0] );
 check( 'without card fields on the page, updates are left to WordPress\'s own check', ! in_array( 'updates_waiting', array_column( $clean, 'id' ), true ) );
+// The report Streamline keeps with this website's key.
+$anet_debug = array( 'id' => 'anet', 'title' => 'Authorize.net Payments for WooCommerce', 'settings' => array( 'testmode' => 'production', 'logging' => 'yes', 'login_id' => 'SECRET-LOGIN', 'transaction_key' => 'SECRET-TXKEY' ) );
+$report_findings = Streamline_Payment_Checks::findings( array( $anet_debug ), array( 'plugins' => 0, 'themes' => 0, 'core' => false ) );
+$report = Streamline_Payment_Checks::report_body( array( $anet_debug ), $report_findings, '11.3.2', '0.6.0', 'https://shop.example.com/' );
+same( 'the report names the platform and versions', array( 'woocommerce', '11.3.2', '0.6.0', 'https://shop.example.com/' ), array( $report['platform'], $report['platform_version'], $report['plugin_version'], $report['website_url'] ) );
+same( 'each method with how it takes card details', array( array( 'id' => 'anet', 'title' => 'Authorize.net Payments for WooCommerce', 'card_details' => 'page' ) ), $report['payment_methods'] );
+same( 'each check with its status, and its paragraphs as one detail', array( 'payment_debug', 'critical' ), array( $report['checks'][0]['id'], $report['checks'][0]['status'] ) );
+check( 'a check\'s detail is its paragraphs', strpos( $report['checks'][0]['detail'], 'debug logging (Debug Mode) is on' ) !== false );
+check( 'never a setting\'s value', strpos( (string) json_encode( $report ), 'SECRET-' ) === false );
+same( 'long text is cut to what Streamline keeps', 200, mb_strlen( Streamline_Payment_Checks::report_body( array(), array( array( 'id' => 'x', 'status' => 'good', 'label' => str_repeat( 'é', 300 ), 'paragraphs' => array() ) ), '', '', '' )['checks'][0]['label'] ) );
+$sent = array( 'sig' => Streamline_Payment_Checks::report_signature( $report ), 'at' => 1000000 );
+check( 'first report is due', Streamline_Payment_Checks::report_due( $report, false, 1000000 ) );
+check( 'unchanged and recent: not sent again', ! Streamline_Payment_Checks::report_due( $report, $sent, 1000000 + 3600 ) );
+check( 'unchanged but a day old: sent again', Streamline_Payment_Checks::report_due( $report, $sent, 1000000 + 86400 ) );
+$changed = $report;
+$changed['checks'][0]['status'] = 'good';
+check( 'changed: sent at once', Streamline_Payment_Checks::report_due( $changed, $sent, 1000000 + 60 ) );
+check( 'a payment method\'s settings option counts', Streamline_Payment_Checks::is_payment_settings( 'woocommerce_anet_settings' ) && Streamline_Payment_Checks::is_payment_settings( 'woocommerce_ppcp-gateway_settings' ) );
+check( 'other options do not', ! Streamline_Payment_Checks::is_payment_settings( 'woocommerce_currency' ) && ! Streamline_Payment_Checks::is_payment_settings( 'streamline_order_push' ) );
 same( 'updates read naturally', '1 plugin, 2 themes and WordPress have updates waiting', Streamline_Payment_Checks::updates_waiting( array( 'plugins' => 1, 'themes' => 2, 'core' => true ) ) );
 same( 'one update reads naturally', 'WordPress has an update waiting', Streamline_Payment_Checks::updates_waiting( array( 'plugins' => 0, 'themes' => 0, 'core' => true ) ) );
 check( 'a dismissed notice comes back when another method turns debug logging on', Streamline_Payment_Checks::signature( $by_id['payment_debug'] ) !== Streamline_Payment_Checks::signature( array_merge( $by_id['payment_debug'], array( 'gateways' => array( 'anet', 'stripe' ) ) ) ) );

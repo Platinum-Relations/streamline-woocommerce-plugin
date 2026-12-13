@@ -19,6 +19,11 @@
   (critical, also a dismissable notice on WooCommerce screens), and updates waiting while
   card fields are on the page. They report what the plugin can see, not a compliance
   verdict.
+- **The checks are sent to Streamline**, which shows them with the website's key in Online
+  Center → Website & API: once a day, a minute after a payment method's settings change,
+  and when the Overview is opened. Only method names, how each takes card details, and the
+  findings; never a setting's value. A Streamline without its update is asked again only
+  when they change or a day later.
 - A declined card keeps the register order open and unpaid. The customer can try another
   card at once, or later from the order's "Pay for order" link, and the same register
   order is paid. One left unpaid is cancelled by Streamline as abandoned.
