@@ -15,9 +15,9 @@
  * switched off) tells WordPress to install them unattended, with its usual rollback if a
  * site breaks.
  *
- * Screen: WooCommerce -> Streamline. Overview (connection and setup), Items (each website
- * product matched to a register item, its choices to the item's add-on groups), Settings
- * and Help. A wp-config.php constant wins over the screen, for a host that prefers secrets
+ * Screen: WooCommerce -> Streamline. Overview (connection, setup, and payments & security
+ * checks, also in Site Health), Items (each website product matched to a register item,
+ * its choices to the item's add-on groups), Settings and Help. A wp-config.php constant wins over the screen, for a host that prefers secrets
  * in files:
  *
  *   define( 'STREAMLINE_API_BASE', 'https://stlpos.com/api/commerce/v1' );
@@ -734,38 +734,74 @@ final class Streamline_Order_Payload {
 	 * @return array{ready:bool, problem:string, form:array{environment:string, token_key:string, token_script_url:string}|null}
 	 */
 	public static function card_readiness( bool $has_secret, array $account ): array {
-		$not = static function ( string $problem ): array {
-			return array( 'ready' => false, 'problem' => $problem, 'form' => null );
+		$not = static function ( string $reason, string $problem, ?bool $account_ready = null, array $missing = array() ): array {
+			return array( 'ready' => false, 'reason' => $reason, 'problem' => $problem, 'account_ready' => $account_ready, 'missing' => $missing, 'form' => null );
 		};
 		if ( ! $has_secret ) {
-			return $not( 'Connect Streamline first: WooCommerce -> Streamline -> Settings.' );
+			return $not( 'no_key', 'Connect Streamline first (WooCommerce, Streamline, Settings).' );
 		}
 		if ( (int) $account['status'] !== 200 ) {
-			return $not( 'Streamline could not be reached (' . (int) $account['status'] . '). Checked again in a minute.' );
+			return $not( 'unreachable', 'Streamline could not be reached (' . (int) $account['status'] . '). Checked again in a minute.' );
 		}
-		$data        = is_array( $account['body']['data'] ?? null ) ? $account['body']['data'] : array();
-		$permissions = (array) ( $data['key']['permissions'] ?? array() );
-		if ( ! in_array( 'payments.card', $permissions, true ) ) {
-			return $not( 'This website\'s Streamline key may not charge cards. In Streamline\'s Online Center -> Website & API, tick "Charge cards" on its key.' );
+		$data     = is_array( $account['body']['data'] ?? null ) ? $account['body']['data'] : array();
+		$payments = is_array( $data['payments'] ?? null ) ? $data['payments'] : array();
+		$missing  = isset( $payments['card_missing'] ) && is_array( $payments['card_missing'] ) ? array_values( array_map( 'strval', $payments['card_missing'] ) ) : null;
+		if ( $missing === null && empty( $payments['card_available'] ) ) {
+			// A Streamline from before card_missing: Pay API credentials are all it says.
+			$missing = array( 'api_key' );
 		}
-		$form   = $data['payments']['card_form'] ?? null;
+		if ( $missing ) {
+			return $not( 'account_not_set_up', self::card_setup_problem( $missing ), false, $missing );
+		}
+		if ( ! in_array( 'payments.card', (array) ( $data['key']['permissions'] ?? array() ), true ) ) {
+			return $not( 'key_not_allowed', 'Your Streamline account can take cards online, but this website\'s key may not charge them. In Streamline (Online Center, Website & API), tick "Charge cards" on its key.', true );
+		}
+		$form   = $payments['card_form'] ?? null;
 		$script = is_array( $form ) ? (string) ( $form['token_script_url'] ?? '' ) : '';
 		$host   = strtolower( (string) parse_url( $script, PHP_URL_HOST ) );
 		if ( ! is_array( $form ) || (string) ( $form['token_key'] ?? '' ) === '' ) {
-			return $not( 'The store is not taking cards online yet. In Streamline\'s Online Center -> Payments, turn on online card payment with Datacap.' );
+			return $not( 'account_not_set_up', 'The store is not taking cards online yet. In Streamline (Online Center, Payments), turn on online card payment with Datacap.', false );
 		}
 		if ( strpos( $script, 'https://' ) !== 0 || ( $host !== 'dcap.com' && substr( $host, -9 ) !== '.dcap.com' ) ) {
-			return $not( 'Streamline named a card form script that is not Datacap\'s, so it is not loaded.' );
+			return $not( 'script_not_datacap', 'Streamline named a card form script that is not Datacap\'s, so it is not loaded.', true );
 		}
 		return array(
-			'ready'   => true,
-			'problem' => '',
-			'form'    => array(
+			'ready'         => true,
+			'reason'        => 'ready',
+			'problem'       => '',
+			'account_ready' => true,
+			'missing'       => array(),
+			'form'          => array(
 				'environment'      => (string) ( $form['environment'] ?? '' ),
 				'token_key'        => (string) $form['token_key'],
 				'token_script_url' => $script,
 			),
 		);
+	}
+
+	/**
+	 * Why the Streamline account can't take cards online, from what it names as missing, and
+	 * where to fix it.
+	 *
+	 * @param array<int, string> $missing online_payment_off, gateway_unsupported, ecommerce_merchant, api_key, token_key
+	 */
+	public static function card_setup_problem( array $missing ): string {
+		$credentials = array();
+		foreach ( array( 'ecommerce_merchant' => 'e-commerce merchant ID', 'api_key' => 'Pay API key', 'token_key' => 'token key' ) as $code => $name ) {
+			if ( in_array( $code, $missing, true ) ) {
+				$credentials[] = $name;
+			}
+		}
+		$off = in_array( 'online_payment_off', $missing, true );
+		if ( in_array( 'gateway_unsupported', $missing, true ) ) {
+			return 'Card (Streamline) is not an option: your Streamline account\'s card processor is not Datacap.';
+		}
+		if ( $credentials ) {
+			$last = array_pop( $credentials );
+			$list = $credentials ? implode( ', ', $credentials ) . ' and ' . $last : $last;
+			return 'Card (Streamline) is not an option yet: your Streamline account has no Datacap online credentials configured (' . $list . '). Add them' . ( $off ? ' and switch on online card payment' : '' ) . ' in Streamline (Online Center, Payments).';
+		}
+		return 'Card (Streamline) is not an option yet: online card payment is switched off for your Streamline account. Switch it on in Streamline (Online Center, Payments).';
 	}
 
 	/** The Streamline script for the API it talks to: dev.stlpos.com uses the dev build, everything else the release. */
@@ -1379,6 +1415,7 @@ final class Streamline_Woo_Updater {
 
 require_once __DIR__ . '/includes/class-streamline-menu.php';
 require_once __DIR__ . '/includes/class-streamline-card.php';
+require_once __DIR__ . '/includes/class-streamline-checks.php';
 if ( function_exists( 'add_action' ) ) {
 	require_once __DIR__ . '/includes/class-streamline-admin.php';
 }
@@ -1409,4 +1446,5 @@ if ( function_exists( 'add_action' ) ) {
 	// Always: the screen's REST routes are served outside wp-admin; its menu and
 	// assets hooks only ever fire inside it.
 	Streamline_Admin::register();
+	Streamline_Payment_Checks::register();
 }

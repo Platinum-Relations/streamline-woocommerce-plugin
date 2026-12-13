@@ -277,3 +277,25 @@
 .stl-root .mono { display: grid; place-items: center; font-weight: 600; font-size: 20px; color: hsl(var(--mono-h) 38% 30%); background: hsl(var(--mono-h) 45% 92%); border: 1px solid hsl(var(--mono-h) 35% 84%); }
 .stl-root .dr-mono { width: 56px; height: 56px; border-radius: 12px; font-size: 22px; }
 .stl-root .prc .web { color: var(--muted); font-weight: 500; }
+
+/* Payments & security */
+.stl-root .pay { margin-top: 36px; padding-top: 28px; border-top: 1px solid var(--line); }
+.stl-root .pay > h2 { font-size: 17px; font-weight: 650; letter-spacing: -0.01em; }
+.stl-root .pay .ov-grid { padding-top: 18px; }
+.stl-root .pay-card { border: 1px solid var(--line); border-radius: 12px; padding: 16px 18px; background: #fff; }
+.stl-root .pay-card-head { display: flex; align-items: center; gap: 10px; }
+.stl-root .pay-card-head b { font-size: 15px; font-weight: 650; }
+.stl-root .pay-card-head .grow { flex: 1; }
+.stl-root .pay-card-what { margin-top: 8px; color: var(--muted); font-size: 13.5px; }
+.stl-root .pay-card-why { margin-top: 10px; font-size: 13.5px; color: var(--ink); }
+.stl-root .pay-card-act { margin-top: 12px; }
+.stl-root .pay-card.is-off { background: var(--mist); }
+.stl-root .pay-card.is-off .pay-card-head b, .stl-root .pay-card.is-off .pay-card-what { opacity: .55; }
+.stl-root .pay-card.is-off .pay-card-why { padding: 10px 12px; border-radius: 8px; background: #fff; border: 1px solid var(--line-soft); }
+.stl-root .pay-methods { margin-top: 18px; }
+.stl-root .pay-methods .why { display: block; color: var(--muted); font-size: 12.5px; margin-top: 2px; }
+.stl-root .pay .ov-list .why + .why { margin-top: 6px; }
+.stl-root .pay .ov-list li { grid-template-columns: 28px minmax(0, 1fr); }
+.stl-root .pay .ov-list .pay-act { display: inline-block; margin-top: 8px; }
+.stl-root a.stl-btn { text-decoration: none; }
+.stl-root a.stl-btn.primary:hover, .stl-root a.stl-btn.primary:focus { color: #fff; }

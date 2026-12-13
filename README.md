@@ -242,7 +242,12 @@ To offer it:
 2. In Streamline, **Online Center → Website & API → Server API**: tick **Charge cards** on
    this website's key.
 3. In WordPress, **WooCommerce → Settings → Payments → Card (Streamline)**: switch it on.
-   The screen says whether Streamline is ready, and what is missing if it isn't.
+
+The plugin asks Streamline whether your account can take cards online. Until it can,
+Card (Streamline) still shows, on the plugin's Overview and on its settings screen, greyed
+out with the reason: for example, that the account has no Datacap online credentials (Pay
+API key and token key) yet, that online card payment is switched off, or that this
+website's key may not charge cards. Its switch stays locked until then.
 
 Your other payment methods stay as they are; the plugin never switches one off.
 
@@ -260,6 +265,26 @@ Your other payment methods stay as they are; the plugin never switches one off.
   WooCommerce for these orders, and each order's notes say so.
 - Works on the classic checkout (the `[woocommerce_checkout]` shortcode). The block
   checkout is next.
+
+## Payment checks
+
+The plugin's Overview has a **Payments & security** panel, and the same findings appear in
+**Tools → Site Health** under "Payments (Streamline)". From what the plugin can see on your
+website, it lists each payment method switched on and how it takes card details, and checks:
+
+- **Card details typed on your own checkout page.** A method such as Authorize.Net's
+  Accept.js shows its card fields on your website's page, which puts the website in PCI
+  scope under SAQ A-EP. The finding says what that asks of you and recommends Card
+  (Streamline), whose frame keeps card numbers off your website.
+- **Payment debug logging in a live store.** A payment method writing a debug log while it
+  takes real payments keeps payment requests and answers on your server. This one is
+  critical: it also shows as a notice on WooCommerce screens, to people who manage the
+  store, until it is fixed or dismissed. A dismissed notice comes back if another method
+  turns its log on.
+- **Updates waiting**, while card fields are on your page.
+
+These checks report what the plugin can see. They are not a PCI compliance assessment, and
+PCI compliance stays the merchant's responsibility.
 
 ## What is sent to Streamline
 

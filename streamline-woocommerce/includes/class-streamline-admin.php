@@ -99,6 +99,31 @@ final class Streamline_Admin {
 			'orders'       => $orders,
 			'connected_at' => $connected_at,
 			'has_key'      => $secret !== '',
+			'payments'     => self::payments_view(),
+		);
+	}
+
+	/**
+	 * The Payments & security panel: each payment method switched on and how it takes a
+	 * card, the findings, and Card (Streamline). All of it read from this website; whether
+	 * Streamline can take cards arrives with the status call.
+	 */
+	private static function payments_view(): array {
+		$methods = array();
+		foreach ( Streamline_Payment_Checks::enabled_gateways() as $gateway ) {
+			$entry     = Streamline_Payment_Checks::entry( $gateway['id'] );
+			$methods[] = array( 'id' => $gateway['id'], 'title' => $gateway['title'], 'kind' => $entry['kind'], 'how' => $entry['how'] );
+		}
+		$findings = array();
+		foreach ( Streamline_Payment_Checks::current() as $finding ) {
+			$finding['url'] = $finding['action'] ? admin_url( $finding['action']['path'] ) : '';
+			$findings[]     = $finding;
+		}
+		return array(
+			'methods'       => $methods,
+			'findings'      => $findings,
+			'card_on'       => in_array( Streamline_Order_Payload::CARD_GATEWAY, array_column( $methods, 'id' ), true ),
+			'card_settings' => admin_url( 'admin.php?page=wc-settings&tab=checkout&section=' . Streamline_Order_Payload::CARD_GATEWAY ),
 		);
 	}
 
@@ -135,7 +160,9 @@ final class Streamline_Admin {
 		}
 		$account = Streamline_Order_Push::call( 'GET', '/account', array() );
 		if ( $account['status'] === 200 && is_array( $account['body']['data'] ?? null ) ) {
-			return array( 'connected' => true, 'account' => $account['body']['data'] );
+			$card = Streamline_Card_Charge::remember_readiness( $account );
+			unset( $card['form'] );
+			return array( 'connected' => true, 'account' => $account['body']['data'], 'card' => $card );
 		}
 		if ( $account['status'] === 401 ) {
 			return array( 'connected' => false, 'reason' => 'key_refused' );

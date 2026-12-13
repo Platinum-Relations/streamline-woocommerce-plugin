@@ -83,7 +83,12 @@ class Streamline_Card_Gateway extends WC_Payment_Gateway {
 			$where = ( $state['form']['environment'] ?? '' ) === 'cert' ? ' Datacap test (certification) account: no real money moves.' : '';
 			echo '<div class="notice notice-success inline"><p>' . esc_html( 'Ready: Streamline takes cards for this website.' . $where ) . '</p></div>';
 		} else {
-			echo '<div class="notice notice-warning inline"><p>' . esc_html( 'Not offered at checkout yet. ' . $state['problem'] ) . '</p></div>';
+			echo '<div class="notice notice-warning inline"><p>' . esc_html( $state['problem'] ) . '</p></div>';
+			// Shown, greyed out, until Streamline says this website can take cards with it.
+			if ( $this->enabled !== 'yes' ) {
+				$this->form_fields['enabled']['disabled']    = true;
+				$this->form_fields['enabled']['description'] = 'Available once Streamline is ready (see above).';
+			}
 		}
 		echo '<table class="form-table">';
 		$this->generate_settings_html();
