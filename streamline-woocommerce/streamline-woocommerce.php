@@ -3,7 +3,7 @@
  * Plugin Name: Streamline POS for WooCommerce
  * Plugin URI: https://github.com/Platinum-Relations/streamline-woocommerce-plugin
  * Description: Sends each paid WooCommerce order to the store's Streamline POS registers as a paid pickup order, with the customer's note and choices. It appears in the registers' Online Orders list.
- * Version: 0.5.3
+ * Version: 0.6.0
  * Requires at least: 6.0
  * Requires PHP: 7.4
  * Requires Plugins: woocommerce
@@ -45,6 +45,10 @@
  *
  * If a product has no Streamline item yet and the fallback items are configured, the
  * whole order goes in as N x $1.00 + M x $0.01 instead, with every item in the notes.
+ *
+ * Card (Streamline), a payment method of its own (includes/class-streamline-card*.php):
+ * the card is typed into Datacap's frame, and Streamline charges the token while it places
+ * the order, so the ticket arrives paid and this push leaves it alone.
  *
  * When it runs: the Authorize.net gateway calls $order->payment_complete() on approval,
  * and its fraud-review poller calls update_status('processing') when a held charge is
@@ -89,6 +93,8 @@ final class Streamline_Order_Payload {
 	const CHOICE_NAME_LIMIT   = 255;
 	const TYPED_ANSWER_LIMIT  = 1000;
 	const PAYMENT_LABEL_LIMIT = 60;
+	/** The WooCommerce payment method that charges the card through Streamline. */
+	const CARD_GATEWAY = 'streamline_card';
 
 	/**
 	 * The payment's name in Streamline, which receipts and reports show: "Website, " and the
@@ -360,9 +366,13 @@ final class Streamline_Order_Payload {
 		if ( $placed !== null ) {
 			$head .= ' - placed ' . $placed->format( 'M j, g:i A' );
 		}
-		$head .= ' - paid online';
-		if ( $order['transaction_id'] !== '' ) {
-			$head .= ' (' . trim( ( $order['gateway'] ?? '' ) . ' ' . $order['transaction_id'] ) . ')';
+		// A card charged through Streamline is on the ticket itself, paid or not; the notes
+		// claim "paid online" only for money the website took.
+		if ( ( $order['gateway_id'] ?? '' ) !== self::CARD_GATEWAY ) {
+			$head .= ' - paid online';
+			if ( $order['transaction_id'] !== '' ) {
+				$head .= ' (' . trim( ( $order['gateway'] ?? '' ) . ' ' . $order['transaction_id'] ) . ')';
+			}
 		}
 		$note = trim( (string) $order['customer_note'] );
 		if ( $note !== '' ) {
@@ -581,20 +591,21 @@ final class Streamline_Order_Payload {
 	 *
 	 * @param array{number:string, total_cents:int, customer_name:string, customer_email:string, customer_phone:string, transaction_id:string, auth_code:string, card_brand:string, last4:string, lines:array, customer_note:string} $order
 	 * @param array<int, array{variant_id:int, quantity:int}> $items
+	 * @param array<string, mixed>|null $card card_payment(), for Card (Streamline): Streamline charges it
 	 * @return array<string, mixed>
 	 */
-	public static function order_body( array $order, array $items, int $total_cents, int $instructions_limit = self::INSTRUCTIONS_LIMIT ): array {
-		$payment = array(
+	public static function order_body( array $order, array $items, int $total_cents, int $instructions_limit = self::INSTRUCTIONS_LIMIT, ?array $card = null ): array {
+		$payment = $card ?? array(
 			'type'          => 'external',
 			'amount_cents'  => $total_cents,
 			'label'         => self::payment_label( $order['gateway_id'] ?? '', $order['gateway_title'] ?? '' ),
 			'authorization' => self::cut( $order['auth_code'] !== '' ? $order['auth_code'] : $order['transaction_id'], 64 ),
 			'reference'     => self::cut( $order['transaction_id'], 100 ),
 		);
-		if ( $order['card_brand'] !== '' ) {
+		if ( $card === null && $order['card_brand'] !== '' ) {
 			$payment['card_brand'] = self::cut( $order['card_brand'], 20 );
 		}
-		if ( preg_match( '/^\d{4}$/', $order['last4'] ) ) {
+		if ( $card === null && preg_match( '/^\d{4}$/', $order['last4'] ) ) {
 			$payment['last4'] = $order['last4'];
 		}
 
@@ -610,6 +621,158 @@ final class Streamline_Order_Payload {
 			'notify_customer'      => false,
 			'payments'             => array( $payment ),
 		) + self::placed_field( (string) ( $order['placed_at'] ?? '' ) );
+	}
+
+	/**
+	 * The card payment for Card (Streamline): the single-use token from Datacap's frame, for
+	 * what the order costs. The billing postal code goes with it for the issuer's address
+	 * check when it has a shape Streamline takes.
+	 *
+	 * @return array{type:string, amount_cents:int, token:string, billing_zip?:string}
+	 */
+	public static function card_payment( int $amount_cents, string $token, string $postcode = '' ): array {
+		$payment = array( 'type' => 'card', 'amount_cents' => $amount_cents, 'token' => $token );
+		$zip     = self::billing_zip( $postcode );
+		if ( $zip !== null ) {
+			$payment['billing_zip'] = $zip;
+		}
+		return $payment;
+	}
+
+	/** A billing postal code as Streamline takes it (3 to 10 letters, digits, spaces or dashes), or null. */
+	public static function billing_zip( string $postcode ): ?string {
+		$zip = strtoupper( trim( $postcode ) );
+		return preg_match( '/^[A-Z0-9][A-Z0-9 -]{1,8}[A-Z0-9]$/', $zip ) === 1 ? $zip : null;
+	}
+
+	/**
+	 * What Streamline's answer to a card payment means at checkout:
+	 *   paid         the ticket is paid; the card that paid it, when Streamline names it
+	 *   not_charged  the ticket stands open and unpaid; the customer can try another card
+	 *   refused      nothing was placed or charged (store closed, prices changed, not set up)
+	 *   unknown      no answer: the same request must be sent again before anything new
+	 * `message` is for the customer, `detail` for the order note.
+	 *
+	 * @param array{status:int, body:array} $result
+	 * @return array{state:string, ticket:string, message:string, detail:string, card_brand:string, last4:string}
+	 */
+	public static function card_outcome( array $result ): array {
+		$status = (int) $result['status'];
+		$body   = is_array( $result['body'] ) ? $result['body'] : array();
+		$error  = (string) ( $body['error'] ?? '' );
+		$reason = (string) ( $body['reason'] ?? '' );
+		$order  = is_array( $body['data'] ?? null ) ? $body['data'] : ( is_array( $body['order'] ?? null ) ? $body['order'] : array() );
+		$out    = array(
+			'state'      => 'refused',
+			'ticket'     => (string) ( $order['ticket_number'] ?? '' ),
+			'message'    => '',
+			'detail'     => trim( $status . ' ' . $error . ( $reason !== '' ? ' (' . $reason . ')' : '' ) . ' ' . ( $body['message'] ?? '' ) ),
+			'card_brand' => '',
+			'last4'      => '',
+		);
+
+		if ( $out['ticket'] !== '' && ( $order['payment_status'] ?? '' ) === 'paid' ) {
+			foreach ( array_reverse( (array) ( $order['payments'] ?? array() ) ) as $payment ) {
+				if ( is_array( $payment ) && ( $payment['type'] ?? '' ) === 'card' && ! empty( $payment['approved'] ) && empty( $payment['voided'] ) ) {
+					$out['card_brand'] = (string) ( $payment['card_brand'] ?? '' );
+					$out['last4']      = preg_match( '/^\d{4}$/', (string) ( $payment['last4'] ?? '' ) ) ? (string) $payment['last4'] : '';
+					break;
+				}
+			}
+			return array( 'state' => 'paid' ) + $out;
+		}
+		if ( $error === 'card_not_charged' && $out['ticket'] !== '' ) {
+			$out['state']   = 'not_charged';
+			$out['message'] = $reason === 'declined'
+				? 'Your card was declined. Please try another card.'
+				: (string) ( $body['message'] ?? '' );
+			if ( $out['message'] === '' ) {
+				$out['message'] = 'Your card was not charged. Please try again.';
+			}
+			return $out;
+		}
+		if ( $status === 0 || $status === 429 || $status >= 500 || in_array( $error, array( 'idempotency_in_progress', 'payment_in_progress' ), true ) ) {
+			$out['state']   = 'unknown';
+			$out['message'] = 'We could not confirm your payment. Please wait a moment and place the order again; your card will not be charged twice.';
+			return $out;
+		}
+		if ( $out['ticket'] !== '' && ( $status === 200 || $status === 201 ) ) {
+			// Placed but not paid, without saying why: the ticket waits for another card.
+			$out['state']   = 'not_charged';
+			$out['message'] = 'Your card was not charged. Please try again.';
+			return $out;
+		}
+		switch ( $error ) {
+			case 'store_closed':
+				// Streamline's own words, from the store's hours ("Online ordering opens at 11:00 AM").
+				$out['message'] = (string) ( $body['message'] ?? '' );
+				if ( $out['message'] === '' ) {
+					$out['message'] = 'The store is not taking online orders right now.';
+				}
+				break;
+			case 'online_ordering_off':
+				$out['message'] = 'The store is not taking online orders right now.';
+				break;
+			case 'total_mismatch':
+			case 'amount_mismatch':
+			case 'order_changed':
+				$out['message'] = 'Prices changed since this page loaded. Please review your order and place it again.';
+				break;
+			default:
+				$out['message'] = 'Card payment is not available for this order right now. Please choose another payment method, or contact the store.';
+		}
+		return $out;
+	}
+
+	/**
+	 * Whether Card (Streamline) can be offered, from a GET /account answer: the key must be
+	 * allowed to charge cards (`payments.card`) and the store must take cards in Datacap's
+	 * frame, which is when Streamline sends `payments.card_form`. `problem` says what to
+	 * change, for the merchant. The frame's script must be Datacap's own, over https.
+	 *
+	 * @param array{status:int, body:array} $account
+	 * @return array{ready:bool, problem:string, form:array{environment:string, token_key:string, token_script_url:string}|null}
+	 */
+	public static function card_readiness( bool $has_secret, array $account ): array {
+		$not = static function ( string $problem ): array {
+			return array( 'ready' => false, 'problem' => $problem, 'form' => null );
+		};
+		if ( ! $has_secret ) {
+			return $not( 'Connect Streamline first: WooCommerce -> Streamline -> Settings.' );
+		}
+		if ( (int) $account['status'] !== 200 ) {
+			return $not( 'Streamline could not be reached (' . (int) $account['status'] . '). Checked again in a minute.' );
+		}
+		$data        = is_array( $account['body']['data'] ?? null ) ? $account['body']['data'] : array();
+		$permissions = (array) ( $data['key']['permissions'] ?? array() );
+		if ( ! in_array( 'payments.card', $permissions, true ) ) {
+			return $not( 'This website\'s Streamline key may not charge cards. In Streamline\'s Online Center -> Website & API, tick "Charge cards" on its key.' );
+		}
+		$form   = $data['payments']['card_form'] ?? null;
+		$script = is_array( $form ) ? (string) ( $form['token_script_url'] ?? '' ) : '';
+		$host   = strtolower( (string) parse_url( $script, PHP_URL_HOST ) );
+		if ( ! is_array( $form ) || (string) ( $form['token_key'] ?? '' ) === '' ) {
+			return $not( 'The store is not taking cards online yet. In Streamline\'s Online Center -> Payments, turn on online card payment with Datacap.' );
+		}
+		if ( strpos( $script, 'https://' ) !== 0 || ( $host !== 'dcap.com' && substr( $host, -9 ) !== '.dcap.com' ) ) {
+			return $not( 'Streamline named a card form script that is not Datacap\'s, so it is not loaded.' );
+		}
+		return array(
+			'ready'   => true,
+			'problem' => '',
+			'form'    => array(
+				'environment'      => (string) ( $form['environment'] ?? '' ),
+				'token_key'        => (string) $form['token_key'],
+				'token_script_url' => $script,
+			),
+		);
+	}
+
+	/** The Streamline script for the API it talks to: dev.stlpos.com uses the dev build, everything else the release. */
+	public static function sdk_url_for( string $api_host ): string {
+		$host = strtolower( $api_host );
+		$dev  = $host === 'dev.stlpos.com' || substr( $host, -15 ) === '.dev.stlpos.com';
+		return 'https://' . ( $dev ? 'js.dev.stlpos.com' : 'js.stlpos.com' ) . '/v1/store.js';
 	}
 
 	/**
@@ -829,29 +992,21 @@ final class Streamline_Order_Push {
 		$order->update_meta_data( self::META_ATTEMPTS, $attempt );
 		$order->save_meta_data();
 
-		$plain                   = self::describe( $order );
-		$account                 = self::account();
-		$limits                  = Streamline_Order_Payload::published_limits( $account );
-		$plain['store_timezone'] = Streamline_Order_Payload::store_timezone( $account );
-		$items  = Streamline_Order_Payload::items_for_lines( $plain['lines'], self::item_map(), $limits );
-		$items = Streamline_Order_Payload::exact_items( $plain['lines'], $items, self::quote_each_mapped( $items ) );
-		$quote = self::call( 'POST', '/quote', array( 'order_type' => 'pickup', 'items' => $items ) );
+		Streamline_Card_Charge::cancel_unpaid_ticket( $order );
 
-		$unmatched = in_array( (string) ( $quote['body']['error'] ?? '' ), array( 'item_unavailable', 'item_not_found', 'sku_not_found', 'sku_ambiguous' ), true );
-		if ( $unmatched && defined( 'STREAMLINE_DOLLAR_VARIANT_ID' ) && defined( 'STREAMLINE_CENT_VARIANT_ID' ) ) {
-			try {
-				$items = Streamline_Order_Payload::items_for_amount( $plain['total_cents'], (int) STREAMLINE_DOLLAR_VARIANT_ID, (int) STREAMLINE_CENT_VARIANT_ID );
-			} catch ( InvalidArgumentException $e ) {
-				self::give_up( $order, $plain, $e->getMessage() );
-				return;
-			}
-			$quote = self::call( 'POST', '/quote', array( 'order_type' => 'pickup', 'items' => $items ) );
-		}
-		if ( $quote['status'] !== 200 ) {
-			self::failed( $order, $plain, $quote, $attempt );
+		$prepared = self::prepare( $order );
+		$plain    = $prepared['plain'];
+		if ( isset( $prepared['final'] ) ) {
+			self::give_up( $order, $plain, $prepared['final'] );
 			return;
 		}
-		$total = (int) ( $quote['body']['data']['total_cents'] ?? 0 );
+		if ( isset( $prepared['failure'] ) ) {
+			self::failed( $order, $plain, $prepared['failure'], $attempt );
+			return;
+		}
+		$items  = $prepared['items'];
+		$total  = $prepared['total'];
+		$limits = $prepared['limits'];
 
 		$body   = Streamline_Order_Payload::order_body( $plain, $items, $total, $limits['special_instructions'] );
 		$key    = Streamline_Order_Payload::idempotency_key( wp_parse_url( home_url(), PHP_URL_HOST ), (string) $order->get_id() );
@@ -866,6 +1021,43 @@ final class Streamline_Order_Push {
 		$order->save_meta_data();
 		$order->add_order_note( 'Streamline: in the register as ticket ' . $ticket . ' ($' . number_format( $total / 100, 2 ) . ').' );
 
+	}
+
+	/**
+	 * The order as Streamline will take it: every line matched to a register item or its
+	 * Website copy, with the customer's choices, and Streamline's total for it. `failure`
+	 * is a quote Streamline refused (the caller decides whether to retry); `final` is a
+	 * reason the order can never go in as it is.
+	 *
+	 * @return array{plain:array, items?:array, total?:int, limits?:array, failure?:array{status:int, body:array}, final?:string}
+	 */
+	public static function prepare( WC_Order $order ): array {
+		$plain                   = self::describe( $order );
+		$account                 = self::account();
+		$limits                  = Streamline_Order_Payload::published_limits( $account );
+		$plain['store_timezone'] = Streamline_Order_Payload::store_timezone( $account );
+		$items                   = Streamline_Order_Payload::items_for_lines( $plain['lines'], self::item_map(), $limits );
+		$items                   = Streamline_Order_Payload::exact_items( $plain['lines'], $items, self::quote_each_mapped( $items ) );
+		$quote                   = self::call( 'POST', '/quote', array( 'order_type' => 'pickup', 'items' => $items ) );
+
+		$unmatched = in_array( (string) ( $quote['body']['error'] ?? '' ), array( 'item_unavailable', 'item_not_found', 'sku_not_found', 'sku_ambiguous' ), true );
+		if ( $unmatched && defined( 'STREAMLINE_DOLLAR_VARIANT_ID' ) && defined( 'STREAMLINE_CENT_VARIANT_ID' ) ) {
+			try {
+				$items = Streamline_Order_Payload::items_for_amount( $plain['total_cents'], (int) STREAMLINE_DOLLAR_VARIANT_ID, (int) STREAMLINE_CENT_VARIANT_ID );
+			} catch ( InvalidArgumentException $e ) {
+				return array( 'plain' => $plain, 'final' => $e->getMessage() );
+			}
+			$quote = self::call( 'POST', '/quote', array( 'order_type' => 'pickup', 'items' => $items ) );
+		}
+		if ( $quote['status'] !== 200 ) {
+			return array( 'plain' => $plain, 'failure' => $quote );
+		}
+		return array(
+			'plain'  => $plain,
+			'items'  => $items,
+			'total'  => (int) ( $quote['body']['data']['total_cents'] ?? 0 ),
+			'limits' => $limits,
+		);
 	}
 
 	/**
@@ -1186,6 +1378,7 @@ final class Streamline_Woo_Updater {
 }
 
 require_once __DIR__ . '/includes/class-streamline-menu.php';
+require_once __DIR__ . '/includes/class-streamline-card.php';
 if ( function_exists( 'add_action' ) ) {
 	require_once __DIR__ . '/includes/class-streamline-admin.php';
 }
@@ -1202,6 +1395,17 @@ if ( function_exists( 'add_action' ) ) {
 	);
 	Streamline_Order_Push::register();
 	Streamline_Woo_Updater::register();
+	// WooCommerce's payment method base class exists only once WooCommerce has loaded.
+	add_action(
+		'plugins_loaded',
+		static function (): void {
+			if ( class_exists( 'WC_Payment_Gateway' ) ) {
+				require_once __DIR__ . '/includes/class-streamline-card-gateway.php';
+				Streamline_Card_Gateway::register();
+			}
+		},
+		20
+	);
 	// Always: the screen's REST routes are served outside wp-admin; its menu and
 	// assets hooks only ever fire inside it.
 	Streamline_Admin::register();

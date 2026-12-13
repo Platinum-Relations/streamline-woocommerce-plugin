@@ -323,5 +323,85 @@ same( 'a bad version is refused', null, Streamline_Woo_Updater::parse_manifest( 
 same( 'a package from anywhere else is refused', null, Streamline_Woo_Updater::parse_manifest( array_merge( $good, array( 'package' => 'https://example.com/streamline-woocommerce.zip' ) ) ) );
 same( 'a package from another repository is refused', null, Streamline_Woo_Updater::parse_manifest( array_merge( $good, array( 'package' => 'https://github.com/someone/streamline-woocommerce-plugin/releases/download/v9.9.9/x.zip' ) ) ) );
 
+// Card (Streamline): the payment, and what each answer means at checkout.
+$card = Streamline_Order_Payload::card_payment( 3800, 'DC4:TOKEN', ' 81416 ' );
+same( 'a card payment carries the token for the total, with the billing ZIP', array( 'type' => 'card', 'amount_cents' => 3800, 'token' => 'DC4:TOKEN', 'billing_zip' => '81416' ), $card );
+check( 'a postal code Streamline would refuse is left off', ! isset( Streamline_Order_Payload::card_payment( 3800, 'T', '8' )['billing_zip'] ) );
+same( 'a Canadian postal code is kept, upper case', 'K1A 0B1', Streamline_Order_Payload::billing_zip( 'k1a 0b1' ) );
+same( 'a postal code with symbols is left off', null, Streamline_Order_Payload::billing_zip( '81416!' ) );
+$card_order = order( array( 'gateway_id' => 'streamline_card', 'gateway_title' => 'Credit card', 'gateway' => 'Credit card', 'transaction_id' => '', 'auth_code' => '', 'card_brand' => '', 'last4' => '' ) );
+$card_body  = Streamline_Order_Payload::order_body( $card_order, $items, 3800, 1000, $card );
+same( 'a card order sends the card payment and nothing else', array( $card ), $card_body['payments'] );
+same( 'a card order expects the quoted total', 3800, $card_body['expected_total_cents'] );
+check( 'a card order\'s notes do not claim it was paid online', strpos( $card_body['special_instructions'], 'paid online' ) === false && strpos( $card_body['special_instructions'], 'WEBSITE ORDER #2003' ) === 0, $card_body['special_instructions'] );
+check( 'other orders still say they were paid online', strpos( Streamline_Order_Payload::instructions( order() ), 'paid online' ) !== false );
+
+$paid_order = array(
+	'ticket_number'  => 'ONORD-12345678',
+	'payment_status' => 'paid',
+	'payments'       => array(
+		array( 'type' => 'card', 'amount_cents' => 1800, 'approved' => false, 'card_brand' => 'MC', 'last4' => '5454' ),
+		array( 'type' => 'card', 'amount_cents' => 3800, 'approved' => true, 'card_brand' => 'VISA', 'last4' => '0043' ),
+	),
+);
+$paid = Streamline_Order_Payload::card_outcome( array( 'status' => 201, 'body' => array( 'data' => $paid_order ) ) );
+same( 'a paid order is paid, with the approved card', array( 'paid', 'ONORD-12345678', 'VISA', '0043' ), array( $paid['state'], $paid['ticket'], $paid['card_brand'], $paid['last4'] ) );
+$declined = Streamline_Order_Payload::card_outcome(
+	array(
+		'status' => 402,
+		'body'   => array( 'error' => 'card_not_charged', 'reason' => 'declined', 'message' => 'DECLINED', 'order' => array( 'ticket_number' => 'ONORD-1', 'payment_status' => 'awaiting_payment' ) ),
+	)
+);
+same( 'a decline keeps the ticket for another card', array( 'not_charged', 'ONORD-1' ), array( $declined['state'], $declined['ticket'] ) );
+same( 'a decline reads plainly, not as the processor\'s code', 'Your card was declined. Please try another card.', $declined['message'] );
+check( 'the note keeps the processor\'s words', strpos( $declined['detail'], 'declined' ) !== false && strpos( $declined['detail'], 'DECLINED' ) !== false, $declined['detail'] );
+$attempts = Streamline_Order_Payload::card_outcome(
+	array(
+		'status' => 409,
+		'body'   => array( 'error' => 'card_not_charged', 'reason' => 'too_many_attempts', 'message' => 'Too many payment attempts for this order. Contact the store to complete it.', 'order' => array( 'ticket_number' => 'ONORD-1' ) ),
+	)
+);
+same( 'other reasons use Streamline\'s own words', 'Too many payment attempts for this order. Contact the store to complete it.', $attempts['message'] );
+$lost = Streamline_Order_Payload::card_outcome(
+	array(
+		'status' => 502,
+		'body'   => array( 'error' => 'card_not_charged', 'reason' => 'payment_unknown', 'message' => 'We could not confirm the payment. Try again; you will not be charged twice.', 'order' => array( 'ticket_number' => 'ONORD-1' ) ),
+	)
+);
+same( 'a charge Streamline will settle itself keeps the ticket', 'not_charged', $lost['state'] );
+$reversed = Streamline_Order_Payload::card_outcome(
+	array(
+		'status' => 409,
+		'body'   => array( 'error' => 'card_not_charged', 'reason' => 'not_payable', 'order' => $paid_order ),
+	)
+);
+same( 'a card refused because the ticket is already paid means paid', 'paid', $reversed['state'] );
+foreach ( array( array( 0, array() ), array( 503, array() ), array( 429, array() ), array( 409, array( 'error' => 'idempotency_in_progress' ) ) ) as $case ) {
+	same( 'no clear answer (' . $case[0] . ') is unknown', 'unknown', Streamline_Order_Payload::card_outcome( array( 'status' => $case[0], 'body' => $case[1] ) )['state'] );
+}
+$closed = Streamline_Order_Payload::card_outcome( array( 'status' => 409, 'body' => array( 'error' => 'store_closed', 'message' => 'Online ordering opens at 11:00 AM.' ) ) );
+same( 'a closed store says when it opens, and nothing was placed', array( 'refused', 'Online ordering opens at 11:00 AM.' ), array( $closed['state'], $closed['message'] ) );
+same( 'a changed total asks the customer to review', 'Prices changed since this page loaded. Please review your order and place it again.', Streamline_Order_Payload::card_outcome( array( 'status' => 409, 'body' => array( 'error' => 'total_mismatch' ) ) )['message'] );
+$setup = Streamline_Order_Payload::card_outcome( array( 'status' => 409, 'body' => array( 'error' => 'card_payments_unavailable', 'message' => 'Turn on online card payment with Datacap in the Online Center.' ) ) );
+check( 'a store setup problem is not shown to the customer', $setup['state'] === 'refused' && strpos( $setup['message'], 'Online Center' ) === false && strpos( $setup['detail'], 'Online Center' ) !== false, $setup['message'] );
+
+// Whether Card (Streamline) can be offered.
+$form    = array( 'environment' => 'production', 'token_key' => 'TK', 'token_script_url' => 'https://token.dcap.com/v1/client/hosted' );
+$account = static function ( array $permissions, $card_form ): array {
+	return array( 'status' => 200, 'body' => array( 'data' => array( 'key' => array( 'permissions' => $permissions ), 'payments' => array( 'card_form' => $card_form ) ) ) );
+};
+$ready = Streamline_Order_Payload::card_readiness( true, $account( array( 'orders.write', 'payments.card' ), $form ) );
+same( 'a key that may charge cards, at a store taking them, is ready', array( true, $form ), array( $ready['ready'], $ready['form'] ) );
+check( 'no secret is not ready', ! Streamline_Order_Payload::card_readiness( false, $account( array( 'payments.card' ), $form ) )['ready'] );
+check( 'Streamline unreachable is not ready', ! Streamline_Order_Payload::card_readiness( true, array( 'status' => 0, 'body' => array() ) )['ready'] );
+check( 'a key without payments.card says to tick Charge cards', strpos( Streamline_Order_Payload::card_readiness( true, $account( array( 'orders.write' ), $form ) )['problem'], 'Charge cards' ) !== false );
+check( 'a store not taking cards online says where to turn it on', strpos( Streamline_Order_Payload::card_readiness( true, $account( array( 'payments.card' ), null ) )['problem'], 'Payments' ) !== false );
+check( 'a script that is not Datacap\'s is never loaded', ! Streamline_Order_Payload::card_readiness( true, $account( array( 'payments.card' ), array_merge( $form, array( 'token_script_url' => 'https://evil.example/dcap.com.js' ) ) ) )['ready'] );
+check( 'a Datacap script over plain http is never loaded', ! Streamline_Order_Payload::card_readiness( true, $account( array( 'payments.card' ), array_merge( $form, array( 'token_script_url' => 'http://token.dcap.com/v1/client/hosted' ) ) ) )['ready'] );
+check( 'Datacap\'s certification script is fine', Streamline_Order_Payload::card_readiness( true, $account( array( 'payments.card' ), array_merge( $form, array( 'token_script_url' => 'https://token-cert.dcap.com/v1/client/hosted' ) ) ) )['ready'] );
+same( 'a production Streamline uses the release script', 'https://js.stlpos.com/v1/store.js', Streamline_Order_Payload::sdk_url_for( 'stlpos.com' ) );
+same( 'dev uses the dev script', 'https://js.dev.stlpos.com/v1/store.js', Streamline_Order_Payload::sdk_url_for( 'dev.stlpos.com' ) );
+same( 'a lookalike host is not dev', 'https://js.stlpos.com/v1/store.js', Streamline_Order_Payload::sdk_url_for( 'notdev.stlpos.com' ) );
+
 echo $passes . ' passed, ' . $failures . " failed\n";
 exit( $failures === 0 ? 0 : 1 );

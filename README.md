@@ -13,6 +13,7 @@ with the customer's note and choices. Staff don't retype anything.
 [What happens to an order](#what-happens-to-an-order) ·
 [Matching items](#matching-website-items-to-register-items) ·
 [Prices and tax](#prices-and-tax) ·
+[Take cards through Streamline](#take-cards-through-streamline) ·
 [Updates](#updates) ·
 [Troubleshooting](#troubleshooting) ·
 [What is sent](#what-is-sent-to-streamline) ·
@@ -226,6 +227,40 @@ An order that is **NOT sent** must be rung in at the register by hand. The plugi
 sends a register alert, so check the website's orders, or WooCommerce's own new-order
 emails, if you are unsure.
 
+## Take cards through Streamline
+
+**Card (Streamline)** is a payment method of its own. The customer types their card into
+Datacap's secure frame on your checkout page; your website only ever gets a one-time token
+for it. Streamline charges that token through your store's own Datacap account while it
+places the order, so the order reaches the registers already paid. Because card numbers
+never touch your website, Streamline and Datacap carry the card-data side of PCI
+compliance for these payments.
+
+To offer it:
+
+1. In Streamline, **Online Center → Payments**: turn on online card payment with Datacap.
+2. In Streamline, **Online Center → Website & API → Server API**: tick **Charge cards** on
+   this website's key.
+3. In WordPress, **WooCommerce → Settings → Payments → Card (Streamline)**: switch it on.
+   The screen says whether Streamline is ready, and what is missing if it isn't.
+
+Your other payment methods stay as they are; the plugin never switches one off.
+
+- **Declined:** the customer sees "Your card was declined" and can try another card, now
+  or later from the order's **Pay for order** link. The register order waits, unpaid, and
+  is paid by the next card. Streamline cancels one left unpaid as abandoned.
+- **Store closed for online orders:** nothing is charged, and the customer sees when it
+  opens.
+- **Totals that differ:** Streamline charges its own total for the order, so a card is
+  only taken when it matches the website's. With a coupon, fee or shipping on the order
+  (which aren't sent to Streamline), the customer is asked to choose another method.
+- **No clear answer from the card processor:** the same request is asked again before any
+  other card, so nobody is charged twice.
+- **Refunds:** at a register or in the Streamline back office. There is no Refund button in
+  WooCommerce for these orders, and each order's notes say so.
+- Works on the classic checkout (the `[woocommerce_checkout]` shortcode). The block
+  checkout is next.
+
 ## What is sent to Streamline
 
 For each paid order, and nothing else:
@@ -236,6 +271,9 @@ For each paid order, and nothing else:
 - the customer's name, email and phone, which go on the register order;
 - the payment: amount, gateway name, authorization code and transaction id, and the card
   brand and last 4 digits when the gateway reports them.
+
+With Card (Streamline), the order also carries the one-time token from Datacap's frame and
+the billing ZIP code, for the card issuer's address check.
 
 **Never sent:** card numbers, security codes, passwords, or anything about customers who
 haven't placed a paid order.
