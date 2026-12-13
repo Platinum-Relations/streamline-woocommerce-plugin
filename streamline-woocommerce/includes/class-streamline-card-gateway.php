@@ -193,7 +193,7 @@ class Streamline_Card_Gateway extends WC_Payment_Gateway {
 		);
 		wp_register_style( 'streamline-card', false, array(), $version );
 		wp_enqueue_style( 'streamline-card' );
-		wp_add_inline_style( 'streamline-card', '.streamline-card-frame{min-height:9.5rem}.streamline-card-error{color:#b32d2e;margin:.5em 0 0}' );
+		wp_add_inline_style( 'streamline-card', '.streamline-card-frame{min-height:160px}.streamline-card-error{color:#b32d2e;margin:.5em 0 0}' );
 	}
 
 	/** The token Datacap's frame gave the browser; WooCommerce has checked the form's nonce before any payment method runs. */

@@ -14,6 +14,14 @@
 
 	var config = window.streamlineCard || {};
 	var GATEWAY = config.gateway || 'streamline_card';
+
+	/**
+	 * Datacap's frame is cross-origin, so its height can't follow its content. The Streamline
+	 * script gives the height for the form its datacapCardCss draws; the fallback is the same
+	 * value for a script that predates it. In px, as the form is: a rem height follows the
+	 * theme's root font size and can cut the form off.
+	 */
+	var FALLBACK_FRAME_HEIGHT = '160px';
 	var form = null;
 	var host = null;
 	var spent = false;
@@ -68,7 +76,7 @@
 			return;
 		}
 		if (!form) {
-			form = api.cardForm({ tokenKey: config.tokenKey, scriptUrl: config.scriptUrl, height: '9.5rem' });
+			form = api.cardForm({ tokenKey: config.tokenKey, scriptUrl: config.scriptUrl, height: api.DATACAP_CARD_HEIGHT || FALLBACK_FRAME_HEIGHT });
 		}
 		host = el;
 		spent = false;
