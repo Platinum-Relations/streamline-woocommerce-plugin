@@ -1,5 +1,25 @@
 # Changelog
 
+## 0.6.0
+
+- **Card (Streamline), a new payment method.** Customers type their card into Datacap's
+  secure frame on the checkout page, and Streamline charges it through the store's own
+  Datacap account while it places the order at the registers. Card numbers never reach the
+  website. Switch it on in WooCommerce -> Settings -> Payments next to any other method;
+  nothing else is switched off. It is offered once the website's Streamline key may charge
+  cards ("Charge cards") and the store takes cards online, and the settings screen says
+  which of the two is missing.
+- A declined card keeps the register order open and unpaid. The customer can try another
+  card at once, or later from the order's "Pay for order" link, and the same register
+  order is paid. One left unpaid is cancelled by Streamline as abandoned.
+- Nothing is charged when the store is closed for online orders (the customer sees when it
+  opens), or when Streamline's total for the order is not the website's (coupons, fees and
+  shipping are not sent to Streamline).
+- A payment that gets no clear answer is asked again, unchanged, before any other card, so
+  a customer is never charged twice.
+- Refunds for these orders are done at a register or in the Streamline back office.
+- Classic checkout. The block checkout comes next.
+
 ## 0.5.3
 
 - **When the customer placed the order.** Each order now tells Streamline when the
