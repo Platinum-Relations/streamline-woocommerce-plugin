@@ -1447,4 +1447,5 @@ if ( function_exists( 'add_action' ) ) {
 	// assets hooks only ever fire inside it.
 	Streamline_Admin::register();
 	Streamline_Payment_Checks::register();
+	register_deactivation_hook( __FILE__, array( 'Streamline_Payment_Checks', 'unschedule' ) );
 }

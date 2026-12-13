@@ -162,6 +162,7 @@ final class Streamline_Admin {
 		if ( $account['status'] === 200 && is_array( $account['body']['data'] ?? null ) ) {
 			$card = Streamline_Card_Charge::remember_readiness( $account );
 			unset( $card['form'] );
+			Streamline_Payment_Checks::report();
 			return array( 'connected' => true, 'account' => $account['body']['data'], 'card' => $card );
 		}
 		if ( $account['status'] === 401 ) {
