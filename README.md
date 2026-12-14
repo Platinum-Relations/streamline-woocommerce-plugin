@@ -251,6 +251,31 @@ website's key may not charge cards. Its switch stays locked until then.
 
 Your other payment methods stay as they are; the plugin never switches one off.
 
+### Apple Pay
+
+With Card (Streamline) on, the checkout can also show the **Apple Pay** button (Safari on
+iPhone, iPad and Mac). Apple Pay gives Datacap the same kind of one-time token as the card
+frame, and Streamline charges it the same way; the order and its note say it was paid by
+Apple Pay. It is offered on the checkout page, not on **Pay for order**.
+
+To offer it:
+
+1. Datacap's **PSCS**, the store's e-commerce deployment: enter this website's domain (for
+   example `www.example.com`) in **Apple Pay Partner Merchant Domain** and press
+   **Continue** to verify it. Apple checks the domain by fetching Datacap's file from
+   `https://<your domain>/.well-known/apple-developer-merchantid-domain-association`; this
+   plugin answers that address with Datacap's file, so there is nothing to upload. If a
+   caching plugin is on, purge its cache first.
+2. Datacap gives the **Apple Pay merchant ID** once the domain is verified. In Streamline,
+   **Online Center → Merchant accounts**: add it to the eCommerce account.
+3. In WordPress, **WooCommerce → Settings → Payments → Card (Streamline)**: tick **Offer
+   Apple Pay**. It is locked until Streamline has the merchant ID.
+
+The button shows only in a browser that can pay with Apple Pay. Whether Apple accepted the
+domain shows only when a customer taps it, so try it once from an iPhone after step 3. The
+Apple Pay sheet stays open until the order is placed: it closes as paid only when it went
+through, and otherwise with "Payment not complete" and the reason on the checkout page.
+
 - **Declined:** the customer sees "Your card was declined" and can try another card, now
   or later from the order's **Pay for order** link. The register order waits, unpaid, and
   is paid by the next card. Streamline cancels one left unpaid as abandoned.

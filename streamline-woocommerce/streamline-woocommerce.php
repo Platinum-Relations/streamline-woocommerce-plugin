@@ -3,7 +3,7 @@
  * Plugin Name: Streamline POS for WooCommerce
  * Plugin URI: https://github.com/Platinum-Relations/streamline-woocommerce-plugin
  * Description: Sends each paid WooCommerce order to the store's Streamline POS registers as a paid pickup order, with the customer's note and choices. It appears in the registers' Online Orders list.
- * Version: 0.6.0
+ * Version: 0.7.0
  * Requires at least: 6.0
  * Requires PHP: 7.4
  * Requires Plugins: woocommerce
@@ -95,6 +95,11 @@ final class Streamline_Order_Payload {
 	const PAYMENT_LABEL_LIMIT = 60;
 	/** The WooCommerce payment method that charges the card through Streamline. */
 	const CARD_GATEWAY = 'streamline_card';
+	const WALLET_APPLE_PAY = 'apple_pay';
+	/** Where Apple looks for a domain's verification file. */
+	const APPLE_PAY_DOMAIN_PATH = '/.well-known/apple-developer-merchantid-domain-association';
+	/** Datacap's verification file for live merchants: one file for every Datacap merchant. */
+	const APPLE_PAY_DOMAIN_FILE = 'https://wallet.dcap.com/.well-known/apple-developer-merchantid-domain-association';
 
 	/**
 	 * The payment's name in Streamline, which receipts and reports show: "Website, " and the
@@ -628,13 +633,19 @@ final class Streamline_Order_Payload {
 	 * what the order costs. The billing postal code goes with it for the issuer's address
 	 * check when it has a shape Streamline takes.
 	 *
-	 * @return array{type:string, amount_cents:int, token:string, billing_zip?:string}
+	 * A token from Datacap's Apple Pay client is the same kind of token, sent with
+	 * `wallet: apple_pay` so Streamline records the payment as Apple Pay.
+	 *
+	 * @return array{type:string, amount_cents:int, token:string, billing_zip?:string, wallet?:string}
 	 */
-	public static function card_payment( int $amount_cents, string $token, string $postcode = '' ): array {
+	public static function card_payment( int $amount_cents, string $token, string $postcode = '', string $wallet = '' ): array {
 		$payment = array( 'type' => 'card', 'amount_cents' => $amount_cents, 'token' => $token );
 		$zip     = self::billing_zip( $postcode );
 		if ( $zip !== null ) {
 			$payment['billing_zip'] = $zip;
+		}
+		if ( $wallet === self::WALLET_APPLE_PAY ) {
+			$payment['wallet'] = self::WALLET_APPLE_PAY;
 		}
 		return $payment;
 	}
@@ -731,11 +742,15 @@ final class Streamline_Order_Payload {
 	 * change, for the merchant. The frame's script must be Datacap's own, over https.
 	 *
 	 * @param array{status:int, body:array} $account
-	 * @return array{ready:bool, problem:string, form:array{environment:string, token_key:string, token_script_url:string}|null}
+	 * `apple_pay` is what the Apple Pay button needs, when the store has an Apple Pay merchant
+	 * ID; `domain_file_url` is the Datacap file this website serves for Apple's domain check.
+	 *
+	 * @return array{ready:bool, problem:string, form:array{environment:string, token_key:string, token_script_url:string}|null, apple_pay:array{merchant_id:string, merchant_name:string, script_url:string}|null, domain_file_url:string}
 	 */
 	public static function card_readiness( bool $has_secret, array $account ): array {
-		$not = static function ( string $reason, string $problem, ?bool $account_ready = null, array $missing = array() ): array {
-			return array( 'ready' => false, 'reason' => $reason, 'problem' => $problem, 'account_ready' => $account_ready, 'missing' => $missing, 'form' => null );
+		$domain_file = (int) ( $account['status'] ?? 0 ) === 200 ? self::apple_pay_domain_file_url( $account['body'] ?? array() ) : self::APPLE_PAY_DOMAIN_FILE;
+		$not         = static function ( string $reason, string $problem, ?bool $account_ready = null, array $missing = array() ) use ( $domain_file ): array {
+			return array( 'ready' => false, 'reason' => $reason, 'problem' => $problem, 'account_ready' => $account_ready, 'missing' => $missing, 'form' => null, 'apple_pay' => null, 'domain_file_url' => $domain_file );
 		};
 		if ( ! $has_secret ) {
 			return $not( 'no_key', 'Connect Streamline first (WooCommerce, Streamline, Settings).' );
@@ -758,11 +773,10 @@ final class Streamline_Order_Payload {
 		}
 		$form   = $payments['card_form'] ?? null;
 		$script = is_array( $form ) ? (string) ( $form['token_script_url'] ?? '' ) : '';
-		$host   = strtolower( (string) parse_url( $script, PHP_URL_HOST ) );
 		if ( ! is_array( $form ) || (string) ( $form['token_key'] ?? '' ) === '' ) {
 			return $not( 'account_not_set_up', 'The store is not taking cards online yet. In Streamline (Online Center, Payments), turn on online card payment with Datacap.', false );
 		}
-		if ( strpos( $script, 'https://' ) !== 0 || ( $host !== 'dcap.com' && substr( $host, -9 ) !== '.dcap.com' ) ) {
+		if ( ! self::is_datacap_https( $script ) ) {
 			return $not( 'script_not_datacap', 'Streamline named a card form script that is not Datacap\'s, so it is not loaded.', true );
 		}
 		return array(
@@ -776,7 +790,73 @@ final class Streamline_Order_Payload {
 				'token_key'        => (string) $form['token_key'],
 				'token_script_url' => $script,
 			),
+			'apple_pay'       => self::apple_pay_from( $payments['apple_pay'] ?? null ),
+			'domain_file_url' => $domain_file,
 		);
+	}
+
+	/**
+	 * What the Apple Pay button needs, from GET /account's `payments.apple_pay`, or null:
+	 * Streamline sends it while the store's e-commerce account has an Apple Pay merchant
+	 * ID. Datacap's wallet client must come from Datacap, over https.
+	 *
+	 * @param mixed $apple_pay
+	 * @return array{merchant_id:string, merchant_name:string, script_url:string}|null
+	 */
+	public static function apple_pay_from( $apple_pay ): ?array {
+		if ( ! is_array( $apple_pay ) ) {
+			return null;
+		}
+		$merchant_id = trim( (string) ( $apple_pay['merchant_id'] ?? '' ) );
+		$script      = (string) ( $apple_pay['script_url'] ?? '' );
+		if ( $merchant_id === '' || ! self::is_datacap_https( $script ) ) {
+			return null;
+		}
+		return array(
+			'merchant_id'   => $merchant_id,
+			'merchant_name' => trim( (string) ( $apple_pay['merchant_name'] ?? '' ) ),
+			'script_url'    => $script,
+		);
+	}
+
+	/**
+	 * Datacap's domain-verification file for this website, as GET /account names it (its
+	 * test file for a certification account), else the live one. Only a file at Datacap's
+	 * own wallet hosts is taken. The file is needed before the Apple Pay merchant ID
+	 * exists, since Datacap issues that ID once the domain is verified.
+	 *
+	 * @param mixed $body
+	 */
+	public static function apple_pay_domain_file_url( $body ): string {
+		$named = is_array( $body ) ? (string) ( $body['data']['payments']['apple_pay']['domain_file_url'] ?? '' ) : '';
+		$parts = parse_url( $named );
+		$host  = strtolower( (string) ( $parts['host'] ?? '' ) );
+		if ( ( $parts['scheme'] ?? '' ) === 'https' && in_array( $host, array( 'wallet.dcap.com', 'wallet-cert.dcap.com' ), true )
+			&& ( $parts['path'] ?? '' ) === self::APPLE_PAY_DOMAIN_PATH && ! isset( $parts['query'] ) && ! isset( $parts['port'] ) ) {
+			return 'https://' . $host . self::APPLE_PAY_DOMAIN_PATH;
+		}
+		return self::APPLE_PAY_DOMAIN_FILE;
+	}
+
+	/** Whether a request is for the domain-verification file: the path alone, at the site's root, any query ignored. */
+	public static function is_apple_pay_domain_request( string $request_uri ): bool {
+		$path = (string) parse_url( $request_uri, PHP_URL_PATH );
+		return rtrim( $path, '/' ) === self::APPLE_PAY_DOMAIN_PATH;
+	}
+
+	/**
+	 * Whether a body fetched from Datacap looks like the verification file, and not an
+	 * error page: plain text of a sensible size.
+	 */
+	public static function is_apple_pay_domain_file( string $body ): bool {
+		$length = strlen( $body );
+		return $length >= 64 && $length <= 65536 && stripos( $body, '<html' ) === false && stripos( $body, '<!doctype' ) === false;
+	}
+
+	/** A script on Datacap's own hosts, over https. */
+	private static function is_datacap_https( string $url ): bool {
+		$host = strtolower( (string) parse_url( $url, PHP_URL_HOST ) );
+		return strpos( $url, 'https://' ) === 0 && ( $host === 'dcap.com' || substr( $host, -9 ) === '.dcap.com' );
 	}
 
 	/**
@@ -1418,6 +1498,7 @@ require_once __DIR__ . '/includes/class-streamline-card.php';
 require_once __DIR__ . '/includes/class-streamline-checks.php';
 if ( function_exists( 'add_action' ) ) {
 	require_once __DIR__ . '/includes/class-streamline-admin.php';
+	require_once __DIR__ . '/includes/class-streamline-apple-pay.php';
 }
 
 if ( function_exists( 'add_action' ) ) {
@@ -1432,6 +1513,8 @@ if ( function_exists( 'add_action' ) ) {
 	);
 	Streamline_Order_Push::register();
 	Streamline_Woo_Updater::register();
+	// Datacap's Apple Pay domain file at /.well-known/, for Apple's domain check.
+	Streamline_Apple_Pay_Domain::register();
 	// WooCommerce's payment method base class exists only once WooCommerce has loaded.
 	add_action(
 		'plugins_loaded',

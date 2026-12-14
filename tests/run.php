@@ -416,6 +416,36 @@ same( 'a ready account with a key that may not charge cards: tick Charge cards',
 $old = Streamline_Order_Payload::card_readiness( true, array( 'status' => 200, 'body' => array( 'data' => array( 'key' => array( 'permissions' => array( 'payments.card' ) ), 'payments' => array( 'card_available' => false ) ) ) ) );
 same( 'a Streamline from before card_missing with no Pay API credentials reads as not set up', 'account_not_set_up', $old['reason'] );
 
+// Apple Pay.
+same( 'an Apple Pay token goes as a card payment marked apple_pay', array( 'type' => 'card', 'amount_cents' => 3800, 'token' => 'DC4:APPLE', 'billing_zip' => '81416', 'wallet' => 'apple_pay' ), Streamline_Order_Payload::card_payment( 3800, 'DC4:APPLE', '81416', 'apple_pay' ) );
+check( 'any other wallet is not sent', ! isset( Streamline_Order_Payload::card_payment( 3800, 'T', '', 'google_pay' )['wallet'] ) );
+$apple            = array( 'merchant_id' => 'merchant.com.dcap.test', 'merchant_name' => 'Soup & Salad', 'script_url' => 'https://wallet.dcap.com/v1/client/applepay', 'domain_file_url' => 'https://wallet-cert.dcap.com/.well-known/apple-developer-merchantid-domain-association' );
+$account_with_pay = static function ( $apple_pay, array $permissions = array( 'payments.card' ), $card_form = null ) use ( $form ): array {
+	return array( 'status' => 200, 'body' => array( 'data' => array( 'key' => array( 'permissions' => $permissions ), 'payments' => array( 'card_available' => true, 'card_missing' => array(), 'card_form' => $card_form ?? $form, 'apple_pay' => $apple_pay ) ) ) );
+};
+$with_apple = Streamline_Order_Payload::card_readiness( true, $account_with_pay( $apple ) );
+same( 'a store with an Apple Pay merchant ID can show the button', array( 'merchant_id' => 'merchant.com.dcap.test', 'merchant_name' => 'Soup & Salad', 'script_url' => 'https://wallet.dcap.com/v1/client/applepay' ), $with_apple['apple_pay'] );
+same( 'without one, no button', null, Streamline_Order_Payload::card_readiness( true, $account_with_pay( null ) )['apple_pay'] );
+same( 'an older Streamline that sends no apple_pay: no button', null, $ready['apple_pay'] );
+same( 'a wallet script that is not Datacap\'s is never loaded', null, Streamline_Order_Payload::card_readiness( true, $account_with_pay( array_merge( $apple, array( 'script_url' => 'https://evil.example/applepay.js' ) ) ) )['apple_pay'] );
+same( 'nor one over plain http', null, Streamline_Order_Payload::apple_pay_from( array_merge( $apple, array( 'script_url' => 'http://wallet.dcap.com/v1/client/applepay' ) ) ) );
+same( 'a blank merchant ID is no merchant ID', null, Streamline_Order_Payload::apple_pay_from( array_merge( $apple, array( 'merchant_id' => '  ' ) ) ) );
+same( 'a key that may not charge cards gets no button', null, Streamline_Order_Payload::card_readiness( true, $account_with_pay( $apple, array( 'orders.write' ) ) )['apple_pay'] );
+// The domain file: Datacap's own, wherever Streamline points, else the live one.
+same( 'the domain file Streamline names (a certification account\'s) is used', 'https://wallet-cert.dcap.com/.well-known/apple-developer-merchantid-domain-association', $with_apple['domain_file_url'] );
+same( 'with no Apple Pay merchant ID yet, the live file is still served: Datacap issues the ID after the domain is verified', 'https://wallet.dcap.com/.well-known/apple-developer-merchantid-domain-association', Streamline_Order_Payload::card_readiness( true, $account_with_pay( null ) )['domain_file_url'] );
+same( 'a store not set up yet still serves the live file', 'https://wallet.dcap.com/.well-known/apple-developer-merchantid-domain-association', $no_creds['domain_file_url'] );
+same( 'Streamline unreachable: the live file', 'https://wallet.dcap.com/.well-known/apple-developer-merchantid-domain-association', Streamline_Order_Payload::card_readiness( true, array( 'status' => 0, 'body' => array() ) )['domain_file_url'] );
+foreach ( array( 'https://evil.example/.well-known/apple-developer-merchantid-domain-association', 'http://wallet.dcap.com/.well-known/apple-developer-merchantid-domain-association', 'https://wallet.dcap.com/other', 'https://wallet.dcap.com:8443/.well-known/apple-developer-merchantid-domain-association', 'https://wallet.dcap.com.evil.example/.well-known/apple-developer-merchantid-domain-association' ) as $bad ) {
+	same( 'a domain file anywhere but Datacap\'s wallet hosts is never fetched (' . $bad . ')', 'https://wallet.dcap.com/.well-known/apple-developer-merchantid-domain-association', Streamline_Order_Payload::apple_pay_domain_file_url( array( 'data' => array( 'payments' => array( 'apple_pay' => array( 'domain_file_url' => $bad ) ) ) ) ) );
+}
+check( 'the verification address is recognised', Streamline_Order_Payload::is_apple_pay_domain_request( '/.well-known/apple-developer-merchantid-domain-association' ) );
+check( 'with a query string too', Streamline_Order_Payload::is_apple_pay_domain_request( '/.well-known/apple-developer-merchantid-domain-association?x=1' ) );
+check( 'not a lookalike', ! Streamline_Order_Payload::is_apple_pay_domain_request( '/.well-known/apple-developer-merchantid-domain-association.txt' ) && ! Streamline_Order_Payload::is_apple_pay_domain_request( '/shop/.well-known/apple-developer-merchantid-domain-association' ) && ! Streamline_Order_Payload::is_apple_pay_domain_request( '/' ) );
+check( 'Datacap\'s file is taken', Streamline_Order_Payload::is_apple_pay_domain_file( str_repeat( '7b2270', 1500 ) ) );
+check( 'an error page is not', ! Streamline_Order_Payload::is_apple_pay_domain_file( '<!DOCTYPE html><html><body>' . str_repeat( 'x', 200 ) . '</body></html>' ) );
+check( 'nor an empty answer', ! Streamline_Order_Payload::is_apple_pay_domain_file( '' ) );
+
 // Payment and security checks.
 same( 'Authorize.net takes the card on the page', 'page', Streamline_Payment_Checks::entry( 'anet' )['kind'] );
 same( 'Stripe\'s other methods are Stripe\'s forms', 'frame', Streamline_Payment_Checks::entry( 'stripe_sepa' )['kind'] );
