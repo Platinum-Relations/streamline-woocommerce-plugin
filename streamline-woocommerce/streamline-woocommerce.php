@@ -3,7 +3,7 @@
  * Plugin Name: Streamline POS for WooCommerce
  * Plugin URI: https://github.com/Platinum-Relations/streamline-woocommerce-plugin
  * Description: Sends each paid WooCommerce order to the store's Streamline POS registers as a paid pickup order, with the customer's note and choices. It appears in the registers' Online Orders list.
- * Version: 0.7.0
+ * Version: 0.8.0
  * Requires at least: 6.0
  * Requires PHP: 7.4
  * Requires Plugins: woocommerce

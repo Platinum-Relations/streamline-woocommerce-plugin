@@ -9,11 +9,13 @@
  * token. WooCommerce redraws the payment box whenever the order review refreshes, and the
  * frame is drawn again in the new box.
  *
- * Apple Pay (when offered, in a browser that can pay with it): Datacap's wallet client
- * draws its button and gives the same kind of token. The token goes in the same field,
- * with streamline_card_wallet=apple_pay, and the checkout is submitted. The Apple Pay
- * sheet stays open until WooCommerce answers: it closes as paid only when the order went
- * through, and as "Payment not complete" otherwise, with WooCommerce's message on the page.
+ * Apple Pay (when offered, in a browser that can pay with it): express checkout at the top
+ * of the page. Datacap's wallet client draws its button there and gives the same kind of
+ * token. The name, email, phone and address Apple Pay shares fill the details the customer
+ * has not typed, the token goes in the same field with streamline_card_wallet=apple_pay, and the
+ * checkout is submitted. The Apple Pay sheet stays open until WooCommerce answers: it closes
+ * as paid only when the order went through, and as "Payment not complete" otherwise, with
+ * WooCommerce's message on the page.
  */
 (function ($) {
 	'use strict';
@@ -35,7 +37,8 @@
 	var askedServerFirst = false;
 	var applePay = config.applePay || null;
 	var walletScript = null;
-	var walletHost = null;
+	var wallet = null;
+	var walletDrawing = false;
 	var walletAmount = '';
 	var walletPaying = false;
 
@@ -193,33 +196,57 @@
 		return walletScript;
 	}
 
+	/** The order total the Apple Pay sheet shows, from the payment box WooCommerce redraws as the order changes. */
+	function orderAmount() {
+		return $('.streamline-apple-pay-amount').last().attr('data-amount') || '';
+	}
+
 	/**
-	 * Draws the Apple Pay button, again whenever WooCommerce redraws the payment box: the
-	 * sheet shows the amount given at init, and the total may have changed.
+	 * Draws the express Apple Pay button once, then keeps the amount its sheet shows equal to
+	 * the order total. With no total to charge, the box is hidden.
 	 */
 	function mountApplePay() {
 		if (!applePay || !applePaySupported()) {
 			return;
 		}
 		var button = document.getElementById('apple-pay-button');
-		var box = button ? $(button).closest('.streamline-apple-pay') : $();
-		var amount = box.attr('data-amount') || '';
-		if (!button || !amount || (button === walletHost && amount === walletAmount)) {
+		var box = button ? $(button).closest('.streamline-express') : $();
+		var amount = orderAmount();
+		if (!button) {
 			return;
 		}
-		walletHost = button;
+		if (!amount) {
+			box.prop('hidden', true);
+			return;
+		}
+		if (wallet) {
+			if (amount !== walletAmount) {
+				walletAmount = amount;
+				if (typeof wallet.updateAmountValue === 'function') {
+					wallet.updateAmountValue(amount);
+				} else {
+					wallet.subTotal = amount;
+				}
+			}
+			box.prop('hidden', false);
+			return;
+		}
+		if (walletDrawing) {
+			walletAmount = amount; // Drawn with the latest total once the script has loaded.
+			return;
+		}
+		walletDrawing = true;
 		walletAmount = amount;
 		loadWallet().then(
-			function (wallet) {
-				if (document.getElementById('apple-pay-button') !== button) {
-					return; // Redrawn while the script loaded: the new box is drawn on its own.
-				}
+			function (client) {
+				walletDrawing = false;
+				wallet = client;
 				button.innerHTML = '';
-				wallet.init(payWithApplePay, config.tokenKey, applePay.merchantName, applePay.merchantId, amount);
+				wallet.init(payWithApplePay, config.tokenKey, applePay.merchantName, applePay.merchantId, walletAmount);
 				box.prop('hidden', false);
 			},
 			function () {
-				walletHost = null;
+				walletDrawing = false;
 			}
 		);
 	}
@@ -234,15 +261,64 @@
 		return 'Apple Pay could not read your card. Please try again, or pay by card.';
 	}
 
-	/** Contact details Apple Pay shares fill checkout fields the customer left empty, and nothing else. */
+	/** A value from the contact Datacap passes on, under either capitalisation. */
+	function contactValue(customer, key) {
+		var value = customer[key];
+		if (value === undefined) {
+			value = customer[key.charAt(0).toLowerCase() + key.slice(1)];
+		}
+		return value;
+	}
+
+	/** Sets a field without a change event; a select only to an option it offers. */
+	function setField(input, value) {
+		if (input.tagName === 'SELECT') {
+			var match = Array.prototype.filter.call(input.options, function (option) {
+				return option.value.toUpperCase() === value.toUpperCase();
+			})[0];
+			if (match) {
+				input.value = match.value;
+			}
+			return;
+		}
+		input.value = value;
+	}
+
+	/**
+	 * The contact Apple Pay shares fills what the customer has not typed. Name, email and
+	 * phone are filled where empty. The address is one unit: when the street is empty, the
+	 * street, city, state and ZIP all come from Apple Pay, since WooCommerce pre-selects the
+	 * store's own state. Values are set without change events: a change would make
+	 * WooCommerce redraw the payment box, and the token with it.
+	 */
 	function fillEmpty(customer) {
-		var fields = { billing_first_name: 'FirstName', billing_last_name: 'LastName', billing_email: 'Email', billing_phone: 'Phone' };
-		Object.keys(fields).forEach(function (id) {
+		var text = function (key) {
+			var value = contactValue(customer, key);
+			return typeof value === 'string' ? value.trim() : '';
+		};
+		var contact = { billing_first_name: text('FirstName'), billing_last_name: text('LastName'), billing_email: text('Email'), billing_phone: text('Phone') };
+		Object.keys(contact).forEach(function (id) {
 			var input = document.getElementById(id);
-			var key = fields[id];
-			var value = customer[key] || customer[key.charAt(0).toLowerCase() + key.slice(1)] || '';
-			if (input && !String(input.value || '').trim() && typeof value === 'string' && value.trim()) {
-				input.value = value.trim();
+			if (input && contact[id] && !String(input.value || '').trim()) {
+				setField(input, contact[id]);
+			}
+		});
+
+		var lines = contactValue(customer, 'Address');
+		lines = (Array.isArray(lines) ? lines : [lines]).filter(function (line) {
+			return typeof line === 'string' && line.trim();
+		}).map(function (line) {
+			return line.trim();
+		});
+		var street = document.getElementById('billing_address_1');
+		if (!street || !lines.length || String(street.value || '').trim()) {
+			return;
+		}
+		var address = { billing_address_1: lines[0], billing_address_2: lines.slice(1).join(', '), billing_city: text('City'), billing_state: text('State'), billing_postcode: text('Zip') };
+		Object.keys(address).forEach(function (id) {
+			var input = document.getElementById(id);
+			if (input && address[id]) {
+				setField(input, address[id]);
 			}
 		});
 	}

@@ -8,11 +8,13 @@
  * process_payment() sends it with the order to Streamline (Streamline_Card_Charge), which
  * places the ticket and charges the card in one step.
  *
- * Apple Pay (optional, "Offer Apple Pay"): in Safari on Apple devices the checkout also
- * shows Datacap's Apple Pay button. Datacap's wallet client gives the same kind of
- * single-use token, posted in the same field with streamline_card_wallet=apple_pay, and
- * Streamline charges it the same way. Offered on the checkout page only: the pay-for-order
- * page reloads with its result, so the Apple Pay sheet could not be told how it went.
+ * Apple Pay (optional, "Offer Apple Pay"): in Safari on Apple devices the checkout opens
+ * with an express Apple Pay button, above the customer's details. The Apple Pay sheet
+ * gives the name, email, phone and address the order needs, so a customer who pays with it
+ * types nothing. Datacap's wallet client gives the same kind of single-use token, posted in the
+ * same field with streamline_card_wallet=apple_pay, and Streamline charges it the same way.
+ * Offered on the checkout page only: the pay-for-order page reloads with its result, so the
+ * Apple Pay sheet could not be told how it went.
  *
  * Refunds are done at a register or in the Streamline back office, where the payment
  * lives, so this method offers no Refund button.
@@ -36,6 +38,7 @@ class Streamline_Card_Gateway extends WC_Payment_Gateway {
 			}
 		);
 		add_action( 'wp_enqueue_scripts', array( self::class, 'enqueue' ) );
+		add_action( 'woocommerce_checkout_before_customer_details', array( self::class, 'express_checkout' ) );
 	}
 
 	public function __construct() {
@@ -151,14 +154,39 @@ class Streamline_Card_Gateway extends WC_Payment_Gateway {
 		}
 		$apple_pay = self::apple_pay_offered() ? self::apple_pay_amount() : '';
 		echo '<div class="streamline-card">'
-			. ( $apple_pay !== ''
-				// Hidden until the script finds this browser can pay with Apple Pay.
-				? '<div class="streamline-apple-pay" data-amount="' . esc_attr( $apple_pay ) . '" hidden><div id="apple-pay-button"></div><p class="streamline-card-or">or pay by card</p></div>'
-				: '' )
+			// The express Apple Pay button at the top of the checkout reads the total from here:
+			// WooCommerce redraws this box, with the new total, whenever the order changes.
+			. ( $apple_pay !== '' ? '<span class="streamline-apple-pay-amount" data-amount="' . esc_attr( $apple_pay ) . '" hidden></span>' : '' )
 			. '<div id="streamline-card-frame" class="streamline-card-frame"></div>'
 			. '<p class="streamline-card-error" role="alert" hidden></p>'
 			. '<input type="hidden" name="streamline_card_token" value="" />'
 			. '<input type="hidden" name="streamline_card_wallet" value="" />'
+			. '</div>';
+	}
+
+	/**
+	 * Express checkout, at the top of the checkout form: the Apple Pay button, ahead of the
+	 * customer's details. Hidden until the script finds this browser can pay with Apple Pay,
+	 * so other browsers see the checkout as before. Datacap's wallet client draws its button
+	 * into the one element with the id apple-pay-button, so the button lives only here.
+	 */
+	public static function express_checkout(): void {
+		if ( ! self::apple_pay_offered() || ! function_exists( 'WC' ) || ! WC()->payment_gateways() ) {
+			return;
+		}
+		if ( ! isset( WC()->payment_gateways()->get_available_payment_gateways()[ self::ID ] ) ) {
+			return;
+		}
+		echo self::express_html(); // phpcs:ignore WordPress.Security.EscapeOutput.OutputNotEscaped -- fixed markup, no input.
+	}
+
+	/** The express box's markup: fixed text, nothing from the request. */
+	public static function express_html(): string {
+		return '<div class="streamline-express" hidden>'
+			. '<p class="streamline-express-title">Express checkout</p>'
+			. '<div id="apple-pay-button"></div>'
+			. '<p class="streamline-express-note">Apple Pay fills in your details for you.</p>'
+			. '<p class="streamline-express-or"><span>or enter your details and pay by card</span></p>'
 			. '</div>';
 	}
 
@@ -274,7 +302,11 @@ class Streamline_Card_Gateway extends WC_Payment_Gateway {
 		);
 		wp_register_style( 'streamline-card', false, array(), $version );
 		wp_enqueue_style( 'streamline-card' );
-		wp_add_inline_style( 'streamline-card', '.streamline-card-frame{min-height:160px}.streamline-card-error{color:#b32d2e;margin:.5em 0 0}.streamline-apple-pay{margin:0 0 1em}.streamline-card-or{margin:.75em 0 0;text-align:center;opacity:.75}' );
+		wp_add_inline_style( 'streamline-card', '.streamline-card-frame{min-height:160px}.streamline-card-error{color:#b32d2e;margin:.5em 0 0}'
+			. '.streamline-express{margin:0 0 1.5em;text-align:center}.streamline-express-title{margin:0 0 .6em;font-weight:600}'
+			. '.streamline-express #apple-pay-button{margin:0 auto;max-width:420px}.streamline-express-note{margin:.6em 0 0;font-size:.9em;opacity:.75}'
+			. '.streamline-express-or{display:flex;align-items:center;gap:.75em;margin:1.25em 0 0;font-size:.9em;opacity:.75}'
+			. '.streamline-express-or:before,.streamline-express-or:after{content:"";flex:1;border-top:1px solid currentColor;opacity:.35}' );
 	}
 
 	/** The token Datacap's frame gave the browser; WooCommerce has checked the form's nonce before any payment method runs. */
