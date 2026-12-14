@@ -8,6 +8,12 @@
  * process_payment() sends it with the order to Streamline (Streamline_Card_Charge), which
  * places the ticket and charges the card in one step.
  *
+ * Apple Pay (optional, "Offer Apple Pay"): in Safari on Apple devices the checkout also
+ * shows Datacap's Apple Pay button. Datacap's wallet client gives the same kind of
+ * single-use token, posted in the same field with streamline_card_wallet=apple_pay, and
+ * Streamline charges it the same way. Offered on the checkout page only: the pay-for-order
+ * page reloads with its result, so the Apple Pay sheet could not be told how it went.
+ *
  * Refunds are done at a register or in the Streamline back office, where the payment
  * lives, so this method offers no Refund button.
  */
@@ -71,6 +77,13 @@ class Streamline_Card_Gateway extends WC_Payment_Gateway {
 				'default'     => 'Your card details go straight to our payment processor\'s secure form.',
 				'desc_tip'    => true,
 			),
+			'apple_pay'   => array(
+				'title'       => 'Apple Pay',
+				'type'        => 'checkbox',
+				'label'       => 'Offer Apple Pay (Safari on iPhone, iPad and Mac)',
+				'default'     => 'no',
+				'description' => 'Tick once Datacap has verified this website\'s domain for Apple Pay (see above).',
+			),
 		);
 	}
 
@@ -90,9 +103,41 @@ class Streamline_Card_Gateway extends WC_Payment_Gateway {
 				$this->form_fields['enabled']['description'] = 'Available once Streamline is ready (see above).';
 			}
 		}
+		$this->apple_pay_status( $state );
 		echo '<table class="form-table">';
 		$this->generate_settings_html();
 		echo '</table>';
+	}
+
+	/**
+	 * Apple Pay's setup on the settings screen: the domain file this plugin serves for
+	 * Apple's domain check, and whether Streamline has the Apple Pay merchant ID.
+	 *
+	 * @param array<string, mixed> $state
+	 */
+	private function apple_pay_status( array $state ): void {
+		if ( ! class_exists( 'Streamline_Apple_Pay_Domain' ) ) {
+			return;
+		}
+		$file = Streamline_Apple_Pay_Domain::public_url();
+		echo '<h3>Apple Pay</h3>';
+		if ( ! Streamline_Apple_Pay_Domain::served_at_root() ) {
+			echo '<div class="notice notice-warning inline"><p>' . esc_html( 'WordPress runs in a folder of this domain, so this plugin can\'t answer Apple\'s domain check. Upload Datacap\'s file to ' . $file . ' instead.' ) . '</p></div>';
+		} else {
+			echo '<p>' . esc_html( 'This plugin serves Datacap\'s domain file at ' ) . '<a href="' . esc_url( $file ) . '" target="_blank" rel="noopener">' . esc_html( $file ) . '</a>. '
+				. esc_html( 'In Datacap\'s PSCS, enter this website\'s domain in the e-commerce deployment\'s "Apple Pay Partner Merchant Domain" field and press Continue to verify it.' ) . '</p>';
+		}
+		if ( ! empty( $state['apple_pay'] ) ) {
+			echo '<div class="notice notice-success inline"><p>' . esc_html( 'Streamline has this store\'s Apple Pay merchant ID.' ) . '</p></div>';
+			return;
+		}
+		if ( ! empty( $state['ready'] ) ) {
+			echo '<div class="notice notice-info inline"><p>' . esc_html( 'Streamline has no Apple Pay merchant ID for this store yet. Datacap gives it once the domain is verified; add it to the eCommerce account in Streamline (Online Center, Merchant accounts).' ) . '</p></div>';
+		}
+		if ( $this->get_option( 'apple_pay' ) !== 'yes' ) {
+			$this->form_fields['apple_pay']['disabled']    = true;
+			$this->form_fields['apple_pay']['description'] = 'Available once Streamline has the Apple Pay merchant ID (see above).';
+		}
 	}
 
 	/** Offered only while Streamline says this website may charge cards. */
@@ -104,11 +149,39 @@ class Streamline_Card_Gateway extends WC_Payment_Gateway {
 		if ( $this->description !== '' ) {
 			echo wp_kses_post( wpautop( wptexturize( $this->description ) ) );
 		}
+		$apple_pay = self::apple_pay_offered() ? self::apple_pay_amount() : '';
 		echo '<div class="streamline-card">'
+			. ( $apple_pay !== ''
+				// Hidden until the script finds this browser can pay with Apple Pay.
+				? '<div class="streamline-apple-pay" data-amount="' . esc_attr( $apple_pay ) . '" hidden><div id="apple-pay-button"></div><p class="streamline-card-or">or pay by card</p></div>'
+				: '' )
 			. '<div id="streamline-card-frame" class="streamline-card-frame"></div>'
 			. '<p class="streamline-card-error" role="alert" hidden></p>'
 			. '<input type="hidden" name="streamline_card_token" value="" />'
+			. '<input type="hidden" name="streamline_card_wallet" value="" />'
 			. '</div>';
+	}
+
+	/** Apple Pay is offered on the checkout page when it is ticked and Streamline has the merchant ID. */
+	private static function apple_pay_offered(): bool {
+		$settings = get_option( 'woocommerce_' . self::ID . '_settings', array() );
+		if ( ! is_array( $settings ) || ( $settings['apple_pay'] ?? 'no' ) !== 'yes' ) {
+			return false;
+		}
+		if ( function_exists( 'is_checkout_pay_page' ) && is_checkout_pay_page() ) {
+			return false;
+		}
+		$state = Streamline_Card_Charge::readiness();
+		return ! empty( $state['ready'] ) && ! empty( $state['apple_pay'] );
+	}
+
+	/** The amount the Apple Pay sheet shows: the cart's total, which is what the order charges. */
+	private static function apple_pay_amount(): string {
+		if ( ! function_exists( 'WC' ) || ! WC()->cart ) {
+			return '';
+		}
+		$total = (float) WC()->cart->get_total( 'edit' );
+		return $total > 0 ? number_format( $total, 2, '.', '' ) : '';
 	}
 
 	/**
@@ -128,14 +201,15 @@ class Streamline_Card_Gateway extends WC_Payment_Gateway {
 	 * @return array{result:string, redirect?:string}
 	 */
 	public function process_payment( $order_id ): array {
-		$order = wc_get_order( $order_id );
-		$token = self::posted_token();
+		$order  = wc_get_order( $order_id );
+		$token  = self::posted_token();
+		$wallet = self::posted_wallet();
 		if ( ! $order instanceof WC_Order || $token === '' ) {
 			wc_add_notice( 'Enter your card details.', 'error' );
 			return array( 'result' => 'failure' );
 		}
 
-		$outcome = Streamline_Card_Charge::charge( $order, $token );
+		$outcome = Streamline_Card_Charge::charge( $order, $token, $wallet );
 
 		if ( $outcome['state'] === 'paid' ) {
 			$order->update_meta_data( Streamline_Order_Push::META_TICKET, $outcome['ticket'] );
@@ -145,7 +219,8 @@ class Streamline_Card_Gateway extends WC_Payment_Gateway {
 			$order->delete_meta_data( Streamline_Card_Charge::META_FINGERPRINT );
 			$order->save_meta_data();
 			$card = trim( $outcome['card_brand'] . ( $outcome['last4'] !== '' ? ' ending ' . $outcome['last4'] : '' ) );
-			$order->add_order_note( 'Streamline: paid by card' . ( $card !== '' ? ' (' . $card . ')' : '' ) . ', in the register as ticket ' . $outcome['ticket'] . '. Refunds are done at a register or in the Streamline back office.' );
+			$by    = $wallet === Streamline_Order_Payload::WALLET_APPLE_PAY ? 'Apple Pay' : 'card';
+			$order->add_order_note( 'Streamline: paid by ' . $by . ( $card !== '' ? ' (' . $card . ')' : '' ) . ', in the register as ticket ' . $outcome['ticket'] . '. Refunds are done at a register or in the Streamline back office.' );
 			// The ticket is already in the register, so the paid-order push leaves it alone.
 			$order->payment_complete( $outcome['ticket'] );
 			if ( function_exists( 'WC' ) && WC()->cart ) {
@@ -180,6 +255,7 @@ class Streamline_Card_Gateway extends WC_Payment_Gateway {
 		// The Streamline script is versioned by its own address (/v1/), not by this plugin.
 		wp_enqueue_script( 'streamline-sdk', Streamline_Card_Charge::sdk_url(), array(), null, true ); // phpcs:ignore WordPress.WP.EnqueuedResourceParameters.MissingVersion
 		wp_enqueue_script( 'streamline-card', plugins_url( 'assets/card.js', $main ), array( 'jquery', 'streamline-sdk' ), $version, true );
+		$apple_pay = self::apple_pay_offered() ? $state['apple_pay'] : null;
 		wp_add_inline_script(
 			'streamline-card',
 			'window.streamlineCard = ' . wp_json_encode(
@@ -187,13 +263,18 @@ class Streamline_Card_Gateway extends WC_Payment_Gateway {
 					'gateway'   => self::ID,
 					'tokenKey'  => $state['form']['token_key'],
 					'scriptUrl' => $state['form']['token_script_url'],
+					'applePay'  => $apple_pay === null ? null : array(
+						'merchantId'   => $apple_pay['merchant_id'],
+						'merchantName' => $apple_pay['merchant_name'] !== '' ? $apple_pay['merchant_name'] : get_bloginfo( 'name' ),
+						'scriptUrl'    => $apple_pay['script_url'],
+					),
 				)
 			) . ';',
 			'before'
 		);
 		wp_register_style( 'streamline-card', false, array(), $version );
 		wp_enqueue_style( 'streamline-card' );
-		wp_add_inline_style( 'streamline-card', '.streamline-card-frame{min-height:160px}.streamline-card-error{color:#b32d2e;margin:.5em 0 0}' );
+		wp_add_inline_style( 'streamline-card', '.streamline-card-frame{min-height:160px}.streamline-card-error{color:#b32d2e;margin:.5em 0 0}.streamline-apple-pay{margin:0 0 1em}.streamline-card-or{margin:.75em 0 0;text-align:center;opacity:.75}' );
 	}
 
 	/** The token Datacap's frame gave the browser; WooCommerce has checked the form's nonce before any payment method runs. */
@@ -201,6 +282,13 @@ class Streamline_Card_Gateway extends WC_Payment_Gateway {
 		// phpcs:ignore WordPress.Security.NonceVerification.Missing
 		$token = isset( $_POST['streamline_card_token'] ) ? sanitize_text_field( wp_unslash( (string) $_POST['streamline_card_token'] ) ) : '';
 		return strlen( $token ) <= 512 ? $token : '';
+	}
+
+	/** 'apple_pay' when the token came from Datacap's Apple Pay client, else ''. */
+	private static function posted_wallet(): string {
+		// phpcs:ignore WordPress.Security.NonceVerification.Missing
+		$wallet = isset( $_POST['streamline_card_wallet'] ) ? sanitize_key( wp_unslash( (string) $_POST['streamline_card_wallet'] ) ) : '';
+		return $wallet === Streamline_Order_Payload::WALLET_APPLE_PAY ? $wallet : '';
 	}
 
 	/** @param array{state:string, ticket:string, message:string, detail:string} $outcome */

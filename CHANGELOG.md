@@ -1,5 +1,21 @@
 # Changelog
 
+## 0.7.0
+
+- **Apple Pay with Card (Streamline).** In Safari on iPhone, iPad and Mac, the checkout
+  can show the Apple Pay button above the card frame. Datacap's Apple Pay gives the same
+  kind of one-time token, Streamline charges it the same way, and the payment is recorded
+  as Apple Pay. Switch it on with **Offer Apple Pay** in Card (Streamline)'s settings; it
+  is locked until the store's Streamline eCommerce account has its Apple Pay merchant ID.
+  The Apple Pay sheet closes as paid only once the order went through.
+- **Apple's domain check, answered by the plugin.** The website now serves Datacap's
+  domain-verification file at `/.well-known/apple-developer-merchantid-domain-association`
+  while it is connected to Streamline, so the domain can be verified in Datacap's PSCS
+  without uploading anything. The file is fetched from Datacap and refreshed weekly; a file
+  uploaded by hand is still served first.
+- Card (Streamline)'s settings show where the file is served and whether Streamline has
+  the Apple Pay merchant ID.
+
 ## 0.6.0
 
 - **Card (Streamline), a new payment method.** Customers type their card into Datacap's

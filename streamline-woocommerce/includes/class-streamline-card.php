@@ -37,11 +37,12 @@ final class Streamline_Card_Charge {
 	 * Whether this store can take Card (Streamline), and what Datacap's frame needs. Read
 	 * from GET /account and kept for ten minutes, so a checkout page never waits on it.
 	 *
-	 * @return array{ready:bool, reason:string, problem:string, account_ready:bool|null, missing:array<int, string>, form:array{environment:string, token_key:string, token_script_url:string}|null}
+	 * @return array{ready:bool, reason:string, problem:string, account_ready:bool|null, missing:array<int, string>, form:array{environment:string, token_key:string, token_script_url:string}|null, apple_pay:array|null, domain_file_url:string}
 	 */
 	public static function readiness( bool $fresh = false ): array {
 		$cached = $fresh ? false : get_transient( self::FORM_CACHE );
-		if ( is_array( $cached ) && isset( $cached['ready'] ) ) {
+		// A state kept by an earlier version has no Apple Pay fields: asked again.
+		if ( is_array( $cached ) && isset( $cached['ready'] ) && array_key_exists( 'domain_file_url', $cached ) ) {
 			return $cached;
 		}
 		$has_secret = Streamline_Order_Push::secret() !== '';
@@ -78,11 +79,12 @@ final class Streamline_Card_Charge {
 	}
 
 	/**
-	 * Pays the order with a token from Datacap's frame.
+	 * Pays the order with a token from Datacap's frame, or from its Apple Pay client
+	 * ($wallet 'apple_pay'), which Streamline charges the same way.
 	 *
 	 * @return array{state:string, ticket:string, message:string, detail:string, card_brand:string, last4:string}
 	 */
-	public static function charge( WC_Order $order, string $token ): array {
+	public static function charge( WC_Order $order, string $token, string $wallet = '' ): array {
 		// A request that got no answer goes first, unchanged.
 		$lost = $order->get_meta( self::META_PENDING );
 		if ( is_array( $lost ) && isset( $lost['path'], $lost['body'], $lost['key'] ) ) {
@@ -101,7 +103,7 @@ final class Streamline_Card_Charge {
 				return Streamline_Order_Payload::card_outcome( $found );
 			}
 			if ( $found['status'] === 200 && empty( $data['cancelled'] ) && $order->get_meta( self::META_FINGERPRINT ) === self::fingerprint( $order ) ) {
-				$payment = Streamline_Order_Payload::card_payment( (int) ( $data['amount_due_cents'] ?? 0 ), $token, (string) $order->get_billing_postcode() );
+				$payment = Streamline_Order_Payload::card_payment( (int) ( $data['amount_due_cents'] ?? 0 ), $token, (string) $order->get_billing_postcode(), $wallet );
 				return self::send( $order, '/orders/' . rawurlencode( $ticket ) . '/payments', $payment, self::next_key( $order, 'pay' ) );
 			}
 			if ( $found['status'] === 200 && empty( $data['cancelled'] ) ) {
@@ -136,7 +138,7 @@ final class Streamline_Card_Charge {
 				)
 			);
 		}
-		$card = Streamline_Order_Payload::card_payment( $prepared['total'], $token, (string) $order->get_billing_postcode() );
+		$card = Streamline_Order_Payload::card_payment( $prepared['total'], $token, (string) $order->get_billing_postcode(), $wallet );
 		$body = Streamline_Order_Payload::order_body( $prepared['plain'], $prepared['items'], $prepared['total'], $prepared['limits']['special_instructions'], $card );
 		return self::send( $order, '/orders', $body, self::next_key( $order, 'card' ) );
 	}
