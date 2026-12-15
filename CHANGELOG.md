@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.8.0
+
+- **Express checkout with Apple Pay.** The Apple Pay button now sits at the top of the
+  checkout, above the customer's details, instead of at the bottom with the card. A customer
+  who pays with it types nothing: the name, email, phone and address they share in the Apple
+  Pay sheet fill the checkout's fields. Fields they already typed are kept, and the address
+  is taken whole, so the state WooCommerce pre-selects is replaced by the customer's own.
+- The amount the Apple Pay sheet shows follows the order total as the checkout updates.
+- Browsers that can't pay with Apple Pay see the checkout exactly as before.
+
 ## 0.7.0
 
 - **Apple Pay with Card (Streamline).** In Safari on iPhone, iPad and Mac, the checkout

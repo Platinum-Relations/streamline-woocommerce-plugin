@@ -253,10 +253,13 @@ Your other payment methods stay as they are; the plugin never switches one off.
 
 ### Apple Pay
 
-With Card (Streamline) on, the checkout can also show the **Apple Pay** button (Safari on
-iPhone, iPad and Mac). Apple Pay gives Datacap the same kind of one-time token as the card
-frame, and Streamline charges it the same way; the order and its note say it was paid by
-Apple Pay. It is offered on the checkout page, not on **Pay for order**.
+With Card (Streamline) on, the checkout can also open with an **Express checkout** Apple Pay
+button, above the customer's details (Safari on iPhone, iPad and Mac). A customer who taps
+it types nothing: the name, email, phone and address they share in the Apple Pay sheet fill
+the checkout's fields (fields they already typed are kept). Apple Pay gives Datacap the same
+kind of one-time token as the card frame, and Streamline charges it the same way; the order
+and its note say it was paid by Apple Pay. It is offered on the checkout page, not on **Pay
+for order**. Browsers that can't pay with Apple Pay see the checkout as before.
 
 To offer it:
 
